@@ -181,7 +181,7 @@ module fdDGAsolver
         k1 = 2pi * SVector(1., 0.)
         k2 = 2pi * SVector(0., 1.)
 
-        data_triqs = load_triqs_data(joinpath(dirname(@__FILE__), "../data/Wu_point.h5"))
+        data_triqs = load_triqs_data(joinpath(dirname(@__FILE__), "../data/old_data/Wu_point.h5"))
 
         nmax = 1
         nG  = 4nmax
