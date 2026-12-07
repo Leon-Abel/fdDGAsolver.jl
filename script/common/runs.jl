@@ -141,12 +141,19 @@ end
 
 Save the solver and its convergence information to `path`, creating the folder
 if needed. Call this from the main MPI process only.
+
+The file is written under a temporary name and moved into place, so an
+interrupted write never leaves a file that `isfile(path)` would count as a
+saved run — the batch drivers skip a run on exactly that test. A stale
+`<path>.part` left by an interrupted write is harmless: the next save truncates it.
 """
 function save_run!(path, S, result; tol, maxiter)
     mkpath(dirname(path))
-    h5open(path, "w") do f
+    tmp = path * ".part"
+    h5open(tmp, "w") do f
         save!(f, "S", S)
         save_convergence!(f, result; tol, maxiter)
     end
+    mv(tmp, path; force = true)
     return path
 end

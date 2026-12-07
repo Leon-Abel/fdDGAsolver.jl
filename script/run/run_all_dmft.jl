@@ -12,7 +12,10 @@ product
     selected (U, T) inputs  ×  strategies  ×  iteration_schemes
 
 launching one fresh Julia process per combination. A failing / non-converging
-combination is reported but does not abort the batch.
+combination is reported but does not abort the batch. A combination whose solver
+file `output/hubbard_model/hubbard_<fd|sc>_<scheme>_U<U>_T<T>_nmax<..>_nq<..>_NL<..>.h5`
+already exists is skipped, unless `--force` is given, in which case it is rerun
+and the file overwritten.
 
 Usage (from the repo root):
   julia --project=script -t <nthreads> script/run/run_all_dmft.jl [options]
@@ -25,6 +28,7 @@ the defaults are written down in exactly one place.
   --schemes            comma-separated anderson | mfRG        (default both)
   --Us                 comma-separated U values / U ranges    (default all on disk)
   --Ts                 comma-separated T values / T ranges    (default all on disk)
+  --force              rerun combinations whose solver file already exists
 
 `--Us` and `--Ts` select which of the files on disk to run; a file is run when
 its U and its T are both selected. An entry is either a single value (`2.9`) or a
@@ -66,6 +70,7 @@ schemes    = "mfRG"              # comma-separated anderson | mfRG
 Us         = "2.2:2.7"           # comma-separated U values / `Umin:Umax` ranges (default ...
 Ts         = ""                  # comma-separated T values / `Tmin:Tmax` ranges (default ...
 dry_run    = false               # list the runs and exit without launching anything
+force      = false               # rerun (and overwrite) combinations already saved
 
 # ---------------------------------------------------------------------------
 # CLI driver (skipped when this file is executed in the REPL or `include`d)
@@ -86,7 +91,9 @@ if abspath(PROGRAM_FILE) == @__FILE__
         ["--Ts"],         Dict(:help => "comma-separated T values / `Tmin:Tmax` ranges " *
                                         "(default: every input on disk)",
                                :arg_type => String, :default => Ts))
-    add_flags!(settings, "dry-run" => "list the runs and exit without launching anything")
+    add_flags!(settings,
+        "dry-run" => "list the runs and exit without launching anything",
+        "force"   => "rerun combinations whose solver file already exists")
 
     parsed = parse_args(ARGS, settings)
 
@@ -99,6 +106,7 @@ if abspath(PROGRAM_FILE) == @__FILE__
     Us         = parsed["Us"]
     Ts         = parsed["Ts"]
     dry_run    = parsed["dry_run"]
+    force      = parsed["force"]
 end
 
 nthreads   = threads
@@ -138,20 +146,37 @@ runs = [(r, strategy, scheme) for r in inputs
                               for strategy in strategies
                               for scheme in schemes]
 
+# A combination is done once its solver file exists. `run_hubbard_model.jl` spells
+# U and T in that name exactly as the DMFT file name does, so the name can be built
+# here without loading the input. Saved means finished, not necessarily converged:
+# a run that hit `maxiter` is skipped too, and needs `--force` to be retried.
+saved(r, strategy, scheme) =
+    isfile(solver_path(r.U_str, r.T_str, nmax, nq, NL_method, strategy, scheme))
+run_label(r, strategy, scheme) = "U = $(r.U_str), T = $(r.T_str) [$strategy/$scheme]"
+
+skipped = force ? empty(runs) : filter(c -> saved(c...), runs)
+force || filter!(c -> !saved(c...), runs)
+
 println("Running run_hubbard_model.jl for $(length(inputs)) DMFT input(s), " *
-        "$(length(runs)) run(s) total")
+        "$(length(runs)) run(s) total" *
+        (isempty(skipped) ? "" : ", $(length(skipped)) skipped as already saved (--force reruns them)") *
+        (force ? " (--force: existing solver files are overwritten)" : ""))
 println("  nmax = $nmax, nq = $nq, NL_method = $NL_method")
 println("  strategies = $(join(strategies, ", ")), iteration_schemes = $(join(schemes, ", "))")
 println("  (U, T) = $(join(("($(r.U_str), $(r.T_str))" for r in inputs), ", "))")
 println("  threads per run = $nthreads\n")
 
 if dry_run
-    for (i, (r, strategy, scheme)) in enumerate(runs)
-        println("[$i/$(length(runs))] U = $(r.U_str), T = $(r.T_str) [$strategy/$scheme]")
+    for (i, c) in enumerate(runs)
+        println("[$i/$(length(runs))] $(run_label(c...))" *
+                (saved(c...) ? "  (overwrites saved solver)" : ""))
     end
+    foreach(c -> println("[skip] $(run_label(c...))  (already saved)"), skipped)
     println("\n--dry-run: nothing launched.")
     exit(0)
 end
+
+isempty(runs) && (println("Every selected combination is already saved; nothing to run."); exit(0))
 
 # ---------------------------------------------------------------------------
 # Run each combination in a fresh Julia process
@@ -159,7 +184,7 @@ end
 failures = String[]
 
 for (i, (r, strategy, scheme)) in enumerate(runs)
-    label = "U = $(r.U_str), T = $(r.T_str) [$strategy/$scheme]"
+    label = run_label(r, strategy, scheme)
     println("[$i/$(length(runs))] === $label ===")
 
     # `U<U>_T<T>` is the `--dmft` shorthand for data/dmft_U<U>_T<T>.h5.
