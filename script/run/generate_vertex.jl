@@ -31,14 +31,19 @@ holding the full solver state written by `save!` (Gbare, G0, Σ0, F0, Π0pp, Π0
 using .ScriptCommon
 
 # ---------------------------------------------------------------------------
-# What executing this file in the REPL does. Edit these and execute it again.
-#
-# Running the file as a script overrides them from the command line - and these
-# are the defaults `--help` reports, so the two entry points cannot drift apart.
+# Options: the defaults when this file is executed in the REPL, overridden from
+# the command line when it is run as a script (`--help` lists them). Declared
+# before the heavy imports below, so `--help` and a mistyped option come back
+# immediately instead of after MPI and fdDGAsolver have loaded.
 # ---------------------------------------------------------------------------
-dmft    = "0.5"    # DMFT reference: a path relative to the repo root, or just ...
-tol     = 1.0e-12  # residual-norm convergence tolerance
-maxiter = 200      # maximum parquet iterations
+@options "Converge the parquet approximation from the bare propagator and save the vertex." begin
+    "DMFT reference: a path relative to the repo root, U<U>_T<T> (shorthand for data/dmft_U<U>_T<T>.h5), or just the U if there is one input at that U"
+    dmft    = "0.5"
+    "residual-norm convergence tolerance"
+    tol     = 1.0e-12, >(0)
+    "maximum parquet iterations"
+    maxiter = 200, >(0)
+end
 
 # The impurity box. Not a CLI option: unlike the lattice runs these are not one
 # `nmax` apart but three independently chosen boxes, and `box_sizes` (common/runs.jl)
@@ -46,24 +51,6 @@ maxiter = 200      # maximum parquet iterations
 const NK1 = 255
 const NK2 = (147, 100)
 const NK3 = (47, 32)
-
-# ---------------------------------------------------------------------------
-# CLI driver (skipped when this file is executed in the REPL or `include`d)
-# ---------------------------------------------------------------------------
-# Parsed before the heavy imports below, so `--help` and a mistyped option come
-# back immediately instead of after MPI and fdDGAsolver have loaded.
-if abspath(PROGRAM_FILE) == @__FILE__
-    settings = cli_settings(
-        "Converge the parquet approximation from the bare propagator and save the vertex.")
-    add_dmft_arg!(settings; default = dmft)
-    add_convergence_args!(settings; tol, maxiter)
-
-    parsed = parse_args(ARGS, settings)
-
-    dmft    = parsed["dmft"]
-    tol     = parsed["tol"]
-    maxiter = parsed["maxiter"]
-end
 
 # A missing input is the most common mistake, and saying so before the heavy
 # imports costs nothing. `resolve_dmft` (common/cli.jl) is the one place that

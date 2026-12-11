@@ -1,3 +1,23 @@
+# =============================================================================
+# Interactive viewer for the content of a DMFT input or a solver run: the
+# single-particle quantities, the asymptotic classes K1 and K2, the core vertex
+# and the full vertex, each in its own GLMakie window. Sliders (and the arrow
+# keys) step through the frequency a figure is sliced at.
+#
+# Include the file in the REPL, load a data set, and call the plot functions:
+#
+#   dmft = load_dmft_data("dmft_U2.089_T0.5.h5")     # a file in data/
+#   pa   = load_solver_data("<run>.h5")             # a file in output/parquet_vertex/
+#   plot_single_particle(dmft)
+#   plot_channels(dmft)
+#   plot_core_vertex(dmft)
+#   plot_full_vertex(dmft; subtract_bare = true)
+#   plot_core_vertex(difference_data(dmft, pa))     # any plot, for DMFT − PA
+#
+# The labels follow the vertex a data set holds: f (DMFT reference vertex), F
+# (full vertex of a solver run) or ΔF (a difference), with classes k, K or ΔK.
+# =============================================================================
+
 using CairoMakie
 using GLMakie
 GLMakie.activate!()
@@ -8,13 +28,15 @@ using HDF5
 
 @isdefined(ScriptCommon) || include(joinpath(@__DIR__, "..", "common", "ScriptCommon.jl"))
 using .ScriptCommon
+@isdefined(PlotStyle) || include(joinpath(@__DIR__, "..", "common", "PlotStyle.jl"))
+using .PlotStyle
 
 # -----------------------------------------------------------------------
 # Load DMFT data
 # -----------------------------------------------------------------------
 function load_dmft_data(filename_dmft_partial::String)
     filename_dmft = joinpath(data_dir(), filename_dmft_partial)
-    return (; load_triqs_data(filename_dmft)..., source = "DMFT");
+    return (; load_triqs_data(filename_dmft)..., source = "DMFT", vertex = :reference);
 end
 
 # -----------------------------------------------------------------------
@@ -45,7 +67,8 @@ function load_solver_data(filename_solver_partial::String; source = "PA", μ = 0
     T = MatsubaraFunctions.temperature(meshes(G, Val(1)))
     U = real(Γ.F0.U)
 
-    return (; G, G0 = Gbare, Σ, Γ, occ = compute_occupation(G), params = (; T, U, μ, t1, t2, t3), source)
+    return (; G, G0 = Gbare, Σ, Γ, occ = compute_occupation(G), params = (; T, U, μ, t1, t2, t3), source,
+              vertex = :full)
 end
 
 # -----------------------------------------------------------------------
@@ -173,7 +196,8 @@ function difference_data(data_a, data_b; source = nothing)
               core,
               occ = data_a.occ - data_b.occ,
               params = data_a.params,
-              source = src)
+              source = src,
+              vertex = :difference)
 end
 
 # -----------------------------------------------------------------------
@@ -195,249 +219,199 @@ function title_label(data)
 end
 
 # -----------------------------------------------------------------------
-# Plotting data
+# Vertex symbols
 # -----------------------------------------------------------------------
-
-# `nν` sets the plotted fermionic window to the first nν Matsubara frequencies on either
-# side of zero; the stored boxes run out to ~100 · 2πT. Pass `nν = 0` to show the full box.
-function plot_single_particle(data_triqs; nν::Int = 20, data_inspector::Bool = false)
-    # -----------------------------------------------------------------------
-    # Assign variables
-    # -----------------------------------------------------------------------
-
-    (; T, U, μ, t1, t2, t3) = data_triqs.params
-
-    G  = data_triqs.G    # full propagator
-    G0 = data_triqs.G0   # bare propagator
-    Σ  = data_triqs.Σ    # self-energy
-
-    # -----------------------------------------------------------------------
-    # Plotting data
-    # -----------------------------------------------------------------------
-    # G, G0 and Σ are stored as im*G, im*G0, im*Σ (load_triqs.jl), so the physical
-    # function is recovered as f = -im * stored:
-    #   Re f = +imag(stored),  Im f = -real(stored)
-    phys_re(f) = imag.(f.data)
-    phys_im(f) = -real.(f.data)
-
-    if maximum(abs.(phys_re(G))) == maximum(abs.(phys_re(G0))) == maximum(abs.(phys_re(Σ))) == 0
-        @info "G, G0, Σ are purely imaginary."
-    else
-        @info "G, G0, Σ have a real part."
-    end
-
-    # all three share the same fermionic mesh
-    gν       = G.meshes[1]
-    ν_values = [plain_value(ν) for ν in gν]
-
-    # -----------------------------------------------------------------------
-    # Figure
-    # -----------------------------------------------------------------------
-    fig = with_theme(theme_latexfonts()) do
-        fig = Figure(size = (1200, 420), fontsize = 18)
-
-        # model parameters as a figure-wide title
-        Label(fig[0, 1:3], title_label(data_triqs), fontsize = 22, tellwidth = false)
-
-        # half a mesh spacing (2πT) of padding beyond the nν-th frequency
-        ν_lims = (0, 15)#nν > 0 ? (-2π * T * (nν + 1), 2π * T * (nν + 1)) : nothing
-
-        kwargs_ax = (xlabel = L"\nu",
-                     xtickalign = 1, xticksmirrored = true,
-                     ytickalign = 1, yticksmirrored = true,
-                     # tick labels in units of π, as in the other panels
-                     xticks = MultiplesTicks(5, π, "π"),
-                     # fixed width for the y tick labels keeps the panels aligned
-                     yticklabelspace = 55.0,
-                     limits = (ν_lims, (nothing, 1e-10)))
-
-        ax_Σ  = Axis(fig[1, 1]; title = L"\Sigma(i\nu)", kwargs_ax...)
-        ax_G  = Axis(fig[1, 2]; title = L"G(i\nu)",      kwargs_ax...)
-        ax_G0 = Axis(fig[1, 3]; title = L"G_0(i\nu)",    kwargs_ax...)
-
-        # same fermionic mesh in all three panels
-        linkxaxes!(ax_Σ, ax_G, ax_G0)
-
-        for (ax, f) in zip((ax_Σ, ax_G, ax_G0), (Σ, G, G0))
-            scatterlines!(ax, ν_values, phys_re(f); markersize = 9, label = L"\mathrm{Re}")
-            scatterlines!(ax, ν_values, phys_im(f); markersize = 9, linestyle = :dash, label = L"\mathrm{Im}")
-        end
-
-        # one legend for the whole figure; all panels share the same two series
-        axislegend(ax_Σ; position = :rt, framevisible = false)
-
-        fig
-    end
-
-    if data_inspector
-        DataInspector(fig)
-    end
-
-    display(GLMakie.Screen(), fig)
-
-    return fig
+# Which vertex a data set holds, and hence the letters of the axis labels:
+#
+#   :reference   DMFT input. Its vertex is the reference vertex f of the fdPA, with
+#                asymptotic classes k_1, k_2.
+#   :full        a solver run. Its vertex is the full vertex F, with classes K_1, K_2.
+#   :difference  from `difference_data`, labelled ΔF, ΔK.
+#
+# The core is the vertex minus its K1/K2 classes and minus the bare U. `vertex` is
+# absent for a NamedTuple taken straight from `load_triqs_data`, which holds DMFT data.
+function vertex_symbols(data)
+    kind = get(data, :vertex, :reference)
+    kind == :reference  && return (F = "f", K = "k")
+    kind == :full       && return (F = "F", K = "K")
+    kind == :difference && return (F = raw"\Delta F", K = raw"\Delta K")
+    error("Unknown vertex kind $kind, expected :reference, :full or :difference")
 end
 
+# -----------------------------------------------------------------------
+# Figure helpers
+# -----------------------------------------------------------------------
 
-# `nΩ` sets the plotted bosonic window to |Ω| ≤ nΩ · 2πT — the K1/K2 boxes reach out to
-# ~100 · 2πT, where the channels have long decayed. Pass `nΩ = 0` to show the full box.
-function plot_channels(data_triqs; nΩ::Int = 20, data_inspector::Bool = false)
-    # -----------------------------------------------------------------------
-    # Assign variables
-    # -----------------------------------------------------------------------
+# Heatmap coordinates are cell centres, so the limits are padded by half a cell
+# to keep the outermost row and column in view.
+cell_limits(v) = (Δ = v[2] - v[1]; (v[1] - Δ/2, v[end] + Δ/2))
 
-    (; T, U, μ, t1, t2, t3) = data_triqs.params
+# The functions drawn are complex: Re solid, Im dashed.
+function re_im_lines!(ax, x, re, im; markersize = 6)
+    scatterlines!(ax, x, re; markersize, label = L"\mathrm{Re}")
+    scatterlines!(ax, x, im; markersize, linestyle = :dash, label = L"\mathrm{Im}")
+end
 
-    F  = data_triqs.Γ   # Full vertex
+"""
+    frequency_slider!(fig, pos, values, name) -> Slider
 
-    # channels only stored in parallel spin parametrization
-    φa = F.γa           # 2P-reducible in a-channel (just K1 and K2)
-    φt = F.γt           # 2P-reducible in t-channel (just K1 and K2)
-    φp = F.γp           # 2P-reducible in p-channel (just K1 and K2)
-
-        # dim 255
-        K1a = φa.K1         # K1 asymptote of a-channel
-        K1t = φt.K1         # K1 asymptote of t-channel
-        K1p = φp.K1         # K1 asymptote of p-channel
-
-        # dim 147x100
-        K2a = φa.K2         # K2 asymptote of a-channel
-        K2t = φt.K2         # K2 asymptote of t-channel
-        K2p = φp.K2         # K2 asymptote of p-channel
-
-    # -----------------------------------------------------------------------
-    # Plotting data
-    # -----------------------------------------------------------------------
-    if maximum(abs.(imag.(K1a.data))) == 0
-        @info "The channels are purely real."
-    else
-        @info "The channels have an imaginary part."
+Slider over the frequencies `values` at grid position `pos`, starting in the
+middle, with the current frequency (`name = …π`) written below it. The left and
+right arrow keys step it by one frequency.
+"""
+function frequency_slider!(fig, pos, values, name)
+    layout = GridLayout(pos)
+    sl = Slider(layout[1, 1]; range = 1:length(values), startvalue = length(values) ÷ 2 + 1,
+                width = Relative(0.9), tellwidth = false)
+    Label(layout[2, 1], lift(i -> "$name = $(round(values[i] / π, digits = 3))π", sl.value);
+          tellwidth = false)
+    # set_close_to! snaps to the nearest element of the range, so the ends clamp.
+    on(events(fig).keyboardbutton, priority = 10) do event
+        event.action in (Keyboard.press, Keyboard.repeat) || return Consume(false)
+        event.key == Keyboard.left  && (set_close_to!(sl, sl.value[] - 1); return Consume(true))
+        event.key == Keyboard.right && (set_close_to!(sl, sl.value[] + 1); return Consume(true))
+        return Consume(false)
     end
+    return sl
+end
 
-    K1a_data_real = real.(K1a.data)
-    K1t_data_real = real.(K1t.data)
-    K1p_data_real = real.(K1p.data)
-    K2a_data_real = real.(K2a.data)
-    K2t_data_real = real.(K2t.data)
-    K2p_data_real = real.(K2p.data)
-    K1a_data_imag = imag.(K1a.data)
-    K1t_data_imag = imag.(K1t.data)
-    K1p_data_imag = imag.(K1p.data)
-    K2a_data_imag = imag.(K2a.data)
-    K2t_data_imag = imag.(K2t.data)
-    K2p_data_imag = imag.(K2p.data)
+"""
+    vertex_heatmaps!(fig, slice, ν_values, sl; symbol, core) -> Vector{Axis}
 
-    # vertex meshes, same for all channels
-    gω_K1 = K1a.meshes[1]
-    gω_K2 = K2a.meshes[1]
-    gν_K2 = K2a.meshes[2]
+The four spin and channel components of one Ω slice of a vertex as heatmaps
+(Re) in rows 1 and 2, and below them the cuts ν = ν′ of the two t-channel
+components (Re and Im) in row 3. `slice` is an Observable of
+`(; Fp_p, Fp_x, Ft_p, Ft_x)`, each stored as [ν, ν′], that follows the slider
+`sl`. The panels are labelled with `symbol`, marked as the core if `core`.
+Returns the four heatmap axes.
+"""
+function vertex_heatmaps!(fig, slice, ν_values, sl; symbol, core)
+    ν_lims = cell_limits(ν_values)
+    sub    = core ? ",\\mathrm{core}" : ""
+    ticks  = MultiplesTicks(4, π, "π")
+    kw     = (AXIS..., xlabel = L"\nu", ylabel = L"\nu'", xticks = ticks, yticks = ticks,
+              limits = (ν_lims..., ν_lims...), aspect = DataAspect())
 
-    # plain frequency values
-    ω_K1_values = [plain_value(ω) for ω in gω_K1]
-    ω_K2_values = [plain_value(ω) for ω in gω_K2]
-    ν_K2_values = [plain_value(ν) for ν in gν_K2]
+    # Odd columns hold the axes, even columns their colorbars: one each, since the
+    # components differ in magnitude.
+    axes = map(((:Fp_p, 1, 1, "p", "="), (:Fp_x, 1, 3, "p", "\\times"),
+                (:Ft_p, 2, 1, "t", "="), (:Ft_x, 2, 3, "t", "\\times"))) do (f, row, col, ch, sp)
+        ax = Axis(fig[row, col]; kw..., title = L"%$(symbol)_{%$(ch)%$(sub)}^{%$(sp)}")
+        hm = heatmap!(ax, ν_values, ν_values, lift(s -> real.(s[f]), slice))   # ν along x, ν′ along y
+        Colorbar(fig[row, col + 1], hm; width = 12, ticklabelspace = 70.0)
+        ax
+    end
+    colgap!(fig.layout, 1, 10)
+    colgap!(fig.layout, 3, 10)
 
-    # -----------------------------------------------------------------------
-    # Figure
-    # -----------------------------------------------------------------------
-    # Layout (channels in columns a, p, t):
-    #   K1a K1p K1t   — K1(Ω) over the full bosonic box
-    #   K2a K2p K2t   — K2(Ω, ν) at the ν slice picked by the slider
+    # A fixed height keeps the cuts from taking an equal share of the figure from
+    # the heatmaps, and a fixed tick label width keeps them from jittering when
+    # the slider rescales them.
+    kw_cut = (AXIS..., xlabel = L"\nu", xticks = ticks, yticklabelspace = 55.0, height = 170,
+              limits = (ν_lims, nothing))
+    ylabel = core ? L"%$(symbol)_\mathrm{core}" : L"%$(symbol)"
+    cuts = map(((:Ft_p, 1, "="), (:Ft_x, 3, "\\times"))) do (f, col, sp)
+        ax = Axis(fig[3, col]; kw_cut..., title = L"%$(symbol)_{t%$(sub)}^{%$(sp)}(\nu, \nu)",
+                  ylabel = col == 1 ? ylabel : "")
+        d  = lift(s -> [s[f][i, i] for i in eachindex(ν_values)], slice)
+        re_im_lines!(ax, ν_values, lift(x -> real.(x), d), lift(x -> imag.(x), d))
+        on(_ -> reset_limits!(ax), sl.value)      # keeps the ν window, rescales y
+        ax
+    end
+    linkxaxes!(cuts...)
+    axislegend(cuts[1]; position = :rt, framevisible = false)
+    return axes
+end
+
+# -----------------------------------------------------------------------
+# Single-particle quantities
+# -----------------------------------------------------------------------
+
+# Σ, G and G0 against ν ≥ 0, up to the `nν`-th positive Matsubara frequency
+# (`nν = 0`: the whole stored box, ~100 · 2πT).
+function plot_single_particle(data_triqs; nν::Int = 5, data_inspector::Bool = false)
+    (; T) = data_triqs.params
+    G, G0, Σ = data_triqs.G, data_triqs.G0, data_triqs.Σ
+
+    # G, G0 and Σ are stored as i·f (load_triqs.jl), so Re f = imag and Im f = −real
+    # of the stored value.
+    phys_re(f) = imag.(f.data)
+    phys_im(f) = -real.(f.data)
+    @info all(f -> maximum(abs, phys_re(f)) == 0, (G, G0, Σ)) ?
+          "G, G0, Σ are purely imaginary." : "G, G0, Σ have a real part."
+
+    ν_values = [plain_value(ν) for ν in G.meshes[1]]   # shared by all three
+    ν_lims   = nν > 0 ? (0, 2π * T * nν) : nothing      # half a spacing past the nν-th frequency
+
     fig = with_theme(theme_latexfonts()) do
-        fig = Figure(size = (1200, 700), fontsize = 18)
-
-        # model parameters as a figure-wide title
+        fig = Figure(size = (1200, 420), fontsize = 18)
         Label(fig[0, 1:3], title_label(data_triqs), fontsize = 22, tellwidth = false)
 
-        # x is fixed to the requested window, y stays automatic (the channels differ
-        # in magnitude, and the K2 slices rescale with ν)
-        Ω_lims = nΩ > 0 ? (-2π * T * (nΩ + 0.5), 2π * T * (nΩ + 0.5)) : nothing
-
-        kwargs_ax = (xlabel = L"\Omega",
-                     xtickalign = 1, xticksmirrored = true,
-                     ytickalign = 1, yticksmirrored = true,
-                     # tick labels in units of π, as for the slider
-                     xticks = MultiplesTicks(5, π, "π"),
-                     # reserve a fixed width for the y tick labels (as `ticklabelspace`
-                     # does for the colorbars), so the panels stay aligned and do not
-                     # jitter when the slider rescales the K2 axes
-                     yticklabelspace = 55.0,
-                     limits = (Ω_lims, nothing))
-
-        # row 1: K1, row 2: K2. Only the leftmost panel of each row is labelled.
-        ax_K1a = Axis(fig[1, 1]; title = L"K_1^a", ylabel = L"K_1", kwargs_ax...)
-        ax_K1p = Axis(fig[1, 2]; title = L"K_1^p", kwargs_ax...)
-        ax_K1t = Axis(fig[1, 3]; title = L"K_1^t", kwargs_ax...)
-        ax_K2a = Axis(fig[2, 1]; title = L"K_2^a", ylabel = L"K_2", kwargs_ax...)
-        ax_K2p = Axis(fig[2, 2]; title = L"K_2^p", kwargs_ax...)
-        ax_K2t = Axis(fig[2, 3]; title = L"K_2^t", kwargs_ax...)
-
-        # panels in a row share the same bosonic mesh, so share the x-axis as well.
-        # The y-axes are left independent since the channels differ in magnitude.
-        linkxaxes!(ax_K1a, ax_K1p, ax_K1t)
-        linkxaxes!(ax_K2a, ax_K2p, ax_K2t)
-
-        # slider selecting the fermionic frequency ν of the K2 slices.
-        # The fermionic mesh has no zero point; start just above it.
-        slider_layout = GridLayout(fig[3, :])
-        sl    = Slider(slider_layout[1, 1],
-                    range = 1:length(ν_K2_values), startvalue = length(ν_K2_values) ÷ 2 + 1,
-                    width = Relative(0.9), tellwidth = false)
-        label = Label(slider_layout[2, 1],
-                    lift(iν -> "ν = $(round(ν_K2_values[iν] / π, digits = 3))π", sl.value),
-                    tellwidth = false)
-
-        # left/right arrow keys step the slider by one ν. set_close_to! snaps to
-        # the nearest element of the range, so the ends clamp on their own.
-        on(events(fig).keyboardbutton, priority = 10) do event
-            if event.action == Keyboard.press || event.action == Keyboard.repeat
-                if event.key == Keyboard.left
-                    set_close_to!(sl, sl.value[] - 1)
-                    return Consume(true)
-                elseif event.key == Keyboard.right
-                    set_close_to!(sl, sl.value[] + 1)
-                    return Consume(true)
-                end
-            end
-            return Consume(false)
+        # A fixed tick label width keeps the panels aligned.
+        kw   = (AXIS..., xlabel = L"\nu", xticks = MultiplesTicks(5, π, "π"), yticklabelspace = 55.0,
+                limits = (ν_lims, (nothing, 1e-10)))
+        axes = [Axis(fig[1, i]; kw..., title) for (i, title) in
+                enumerate((L"\Sigma(i\nu)", L"G(i\nu)", L"G_0(i\nu)"))]
+        linkxaxes!(axes...)
+        for (ax, f) in zip(axes, (Σ, G, G0))
+            re_im_lines!(ax, ν_values, phys_re(f), phys_im(f); markersize = 9)
         end
-
-        # K1 depends on Ω only — nothing to slice
-        for (ax, re, im) in zip((ax_K1a, ax_K1p, ax_K1t),
-                                (K1a_data_real, K1p_data_real, K1t_data_real),
-                                (K1a_data_imag, K1p_data_imag, K1t_data_imag))
-            scatterlines!(ax, ω_K1_values, re; markersize = 6, label = L"\mathrm{Re}")
-            scatterlines!(ax, ω_K1_values, im; markersize = 6, linestyle = :dash, label = L"\mathrm{Im}")
-        end
-
-        # K2 is stored as [Ω, ν], so a ν slice is a column
-        for (ax, re, im) in zip((ax_K2a, ax_K2p, ax_K2t),
-                                (K2a_data_real, K2p_data_real, K2t_data_real),
-                                (K2a_data_imag, K2p_data_imag, K2t_data_imag))
-            slice_re = lift(iν -> re[:, iν], sl.value)
-            slice_im = lift(iν -> im[:, iν], sl.value)
-            scatterlines!(ax, ω_K2_values, slice_re; markersize = 6, label = L"\mathrm{Re}")
-            scatterlines!(ax, ω_K2_values, slice_im; markersize = 6, linestyle = :dash, label = L"\mathrm{Im}")
-            # the y-range of a slice changes with ν, so rescale on every update.
-            # reset_limits! (unlike autolimits!) keeps the fixed Ω window.
-            on(sl.value) do _
-                reset_limits!(ax)
-            end
-        end
-
-        # one legend for the whole figure; all panels share the same two series
-        axislegend(ax_K1a; position = :rt, framevisible = false)
-
+        axislegend(axes[1]; position = :rt, framevisible = false)
         fig
     end
+    return show_figure(fig; data_inspector)
+end
 
-    if data_inspector
-        DataInspector(fig)
+# -----------------------------------------------------------------------
+# Asymptotic classes K1 and K2
+# -----------------------------------------------------------------------
+
+# K1(Ω) (row 1) and K2(Ω, ν) at the ν picked by the slider (row 2) of the channels
+# a, p, t, for |Ω| ≤ nΩ · 2πT (`nΩ = 0`: the whole stored box, ~100 · 2πT).
+function plot_channels(data_triqs; nΩ::Int = 20, data_inspector::Bool = false)
+    (; T) = data_triqs.params
+    Γ     = data_triqs.Γ
+    (; K) = vertex_symbols(data_triqs)
+    chans = (Γ.γa, Γ.γp, Γ.γt)                        # columns a, p, t
+
+    @info maximum(abs, imag.(Γ.γa.K1.data)) == 0 ?
+          "The channels are purely real." : "The channels have an imaginary part."
+
+    Ω_K1 = [plain_value(Ω) for Ω in Γ.γa.K1.meshes[1]]
+    Ω_K2 = [plain_value(Ω) for Ω in Γ.γa.K2.meshes[1]]
+    ν_K2 = [plain_value(ν) for ν in Γ.γa.K2.meshes[2]]
+
+    fig = with_theme(theme_latexfonts()) do
+        fig = Figure(size = (1200, 700), fontsize = 18)
+        Label(fig[0, 1:3], title_label(data_triqs), fontsize = 22, tellwidth = false)
+
+        # x fixed to the window; y automatic, since the channels differ in magnitude
+        # and the K2 slices rescale with ν. The fixed tick label width keeps the
+        # panels aligned and still when they rescale.
+        Ω_lims = nΩ > 0 ? (-2π * T * (nΩ + 0.5), 2π * T * (nΩ + 0.5)) : nothing
+        kw     = (AXIS..., xlabel = L"\Omega", xticks = MultiplesTicks(5, π, "π"),
+                  yticklabelspace = 55.0, limits = (Ω_lims, nothing))
+        ax1 = [Axis(fig[1, j]; kw..., title = L"%$(K)_1^%$(r)", ylabel = j == 1 ? L"%$(K)_1" : "")
+               for (j, r) in enumerate(("a", "p", "t"))]
+        ax2 = [Axis(fig[2, j]; kw..., title = L"%$(K)_2^%$(r)", ylabel = j == 1 ? L"%$(K)_2" : "")
+               for (j, r) in enumerate(("a", "p", "t"))]
+        linkxaxes!(ax1...)
+        linkxaxes!(ax2...)
+
+        sl = frequency_slider!(fig, fig[3, :], ν_K2, "ν")
+        for (ax, γ) in zip(ax1, chans)
+            re_im_lines!(ax, Ω_K1, real.(γ.K1.data), imag.(γ.K1.data))
+        end
+        for (ax, γ) in zip(ax2, chans)
+            # K2 is stored as [Ω, ν], so a ν slice is a column.
+            re_im_lines!(ax, Ω_K2, lift(iν -> real.(γ.K2.data[:, iν]), sl.value),
+                                   lift(iν -> imag.(γ.K2.data[:, iν]), sl.value))
+            on(_ -> reset_limits!(ax), sl.value)      # keeps the Ω window, rescales y
+        end
+        axislegend(ax1[1]; position = :rt, framevisible = false)
+        fig
     end
-
-    display(GLMakie.Screen(), fig)
-
-    return fig
+    return show_figure(fig; data_inspector)
 end
 
 # -----------------------------------------------------------------------
@@ -473,192 +447,131 @@ function core_vertex(Γ)
               Ft_p = ev(tCh, pSp), Ft_x = ev(tCh, xSp), mΩ, mν)
 end
 
+# The core vertex at the Ω picked by the slider.
 function plot_core_vertex(data_triqs; data_inspector::Bool = false)
-    # -----------------------------------------------------------------------
-    # Assign variables
-    # -----------------------------------------------------------------------
+    # A data set may carry its core ready-made: `difference_data` does, since the
+    # difference of two cores has to be taken before they are packed into a vertex.
+    core = haskey(data_triqs, :core) ? data_triqs.core : core_vertex(data_triqs.Γ)
+    # Real in one parametrization implies real in all of them.
+    @info maximum(abs, imag.(core.Ft_p)) == 0 ?
+          "The core vertex is purely real." : "The core vertex has an imaginary part."
 
-    (; T, U, μ, t1, t2, t3) = data_triqs.params
+    Ω_values = [plain_value(Ω) for Ω in core.mΩ]
+    ν_values = [plain_value(ν) for ν in core.mν]
 
-    F  = data_triqs.Γ   # Full vertex
-
-    # core vertex (fully 2PI + K3 in all channels). A data set may carry its core
-    # ready-made — `difference_data` does, since the difference of two cores has to be
-    # taken before, not after, they are packed back into a vertex.
-    core = haskey(data_triqs, :core) ? data_triqs.core : core_vertex(F)
-
-    # dim 47x32x32 for DMFT data, the solver's K3 box for a solver run
-    Fp_p = core.Fp_p    # core vertex in p-channel with parallel spins
-    Fp_x = core.Fp_x    # core vertex in p-channel with crossed spins
-    Ft_p = core.Ft_p    # core vertex in t-channel with parallel spins
-    Ft_x = core.Ft_x    # core vertex in t-channel with crossed spins
-
-    # -----------------------------------------------------------------------
-    # Plotting data
-    # -----------------------------------------------------------------------
-    # vertex data
-    Fp_p_data_real = real.(Fp_p)
-    Fp_x_data_real = real.(Fp_x)
-    Ft_p_data_real = real.(Ft_p)
-    Ft_x_data_real = real.(Ft_x)
-    Fp_p_data_imag = imag.(Fp_p)
-    Fp_x_data_imag = imag.(Fp_x)
-    Ft_p_data_imag = imag.(Ft_p)
-    Ft_x_data_imag = imag.(Ft_x)
-
-    # the vertex being real in one parametrization implies it
-    # being real in all other parametrizations as well.
-    if maximum(abs.(imag.(Ft_p))) == 0
-        @info "The core vertex is purely real."
-    else
-        @info "The core vertex has an imaginary part."
-    end
-
-    # vertex meshes, all parametrizations share the same meshes
-    # fermionic meshes gν, gν' are identical
-    gω = core.mΩ
-    gν = core.mν
-
-    # plain frequency values
-    ω_values = [plain_value(ω) for ω in gω]
-    ν_values = [plain_value(ν) for ν in gν]
-
-    # heatmap coordinates are cell centers, so pad the limits by half a cell to
-    # avoid clipping the outermost row/column
-    Δν     = ν_values[2] - ν_values[1]
-    ν_lims = (ν_values[1] - Δν/2, ν_values[end] + Δν/2)
-
-    # -----------------------------------------------------------------------
-    # Figure
-    # -----------------------------------------------------------------------
     fig = with_theme(theme_latexfonts()) do
-        fig = Figure(size = (1000,1050), fontsize = 18)
-
-        # model parameters as a figure-wide title
+        fig = Figure(size = (1000, 1050), fontsize = 18)
         Label(fig[0, 1:4], title_label(data_triqs), fontsize = 22, tellwidth = false)
-
-        kwargs_ax = (xlabel=L"\nu", ylabel=L"\nu'",
-                    xtickalign = 1, xticksmirrored = true,
-                    ytickalign = 1, yticksmirrored = true,
-                    # tick labels in units of π, as for the slider
-                    xticks = MultiplesTicks(4, π, "π"),
-                    yticks = MultiplesTicks(4, π, "π"),
-                    limits = (ν_lims..., ν_lims...),
-                    aspect = DataAspect())
-        # odd columns hold the axes, even columns the associated colorbars
-        ax1 = Axis(fig[1, 1]; title = L"F_p^=", kwargs_ax...)
-        ax2 = Axis(fig[1, 3]; title = L"F_p^\times", kwargs_ax...)
-        ax3 = Axis(fig[2, 1]; title = L"F_t^=", kwargs_ax...)
-        ax4 = Axis(fig[2, 3]; title = L"F_t^\times", kwargs_ax...)
-
-        # slider to adjust ω (row 3 holds the ν = ν' cuts added below the heatmaps)
-        slider_layout = GridLayout(fig[4, :])
-        sl    = Slider(slider_layout[1, 1],
-                    range = 1:length(ω_values), startvalue = (length(ω_values) + 1)/2,
-                    width = Relative(0.9), tellwidth = false)
-        label = Label(slider_layout[2, 1],
-                    lift(ω -> "ω = $((ω - (length(ω_values) + 1)/2)*2T)π", sl.value),
-                    tellwidth = false)
-
-        # left/right arrow keys step the slider by one ω. set_close_to! snaps to
-        # the nearest element of the range, so the ends clamp on their own.
-        on(events(fig).keyboardbutton, priority = 10) do event
-            if event.action == Keyboard.press || event.action == Keyboard.repeat
-                if event.key == Keyboard.left
-                    set_close_to!(sl, sl.value[] - 1)
-                    return Consume(true)
-                elseif event.key == Keyboard.right
-                    set_close_to!(sl, sl.value[] + 1)
-                    return Consume(true)
-                end
-            end
-            return Consume(false)
-        end
-
-        # vertex ω-slices
-        slice_Fp_p = lift(sl.value) do ω
-            Fp_p_data_real[ω, :, :]
-        end
-        slice_Fp_x = lift(sl.value) do ω
-            Fp_x_data_real[ω, :, :]
-        end
-        slice_Ft_p = lift(sl.value) do ω
-            Ft_p_data_real[ω, :, :]
-        end
-        slice_Ft_x = lift(sl.value) do ω
-            Ft_x_data_real[ω, :, :]
-        end
-
-        # slices are stored as [ν, ν'], so ν runs along x and ν' along y
-        kwargs_hm = ()
-        hm1 = heatmap!(ax1, ν_values, ν_values, slice_Fp_p; kwargs_hm...)
-        hm2 = heatmap!(ax2, ν_values, ν_values, slice_Fp_x; kwargs_hm...)
-        hm3 = heatmap!(ax3, ν_values, ν_values, slice_Ft_p; kwargs_hm...)
-        hm4 = heatmap!(ax4, ν_values, ν_values, slice_Ft_x; kwargs_hm...)
-
-        # one colorbar per panel, since the channels differ in magnitude. 
-        kwargs_cb = (width = 12, ticklabelspace = 70.0)
-        cb1 = Colorbar(fig[1, 2], hm1; kwargs_cb...)
-        cb2 = Colorbar(fig[1, 4], hm2; kwargs_cb...)
-        cb3 = Colorbar(fig[2, 2], hm3; kwargs_cb...)
-        cb4 = Colorbar(fig[2, 4], hm4; kwargs_cb...)
-
-        # keep each colorbar close to its own panel
-        colgap!(fig.layout, 1, 10)
-        colgap!(fig.layout, 3, 10)
-
-        # -------------------------------------------------------------------
-        # ν = ν' cut through the two t-channel panels, drawn directly below
-        # their heatmaps and following the same ω slider.
-        # -------------------------------------------------------------------
-        kwargs_ax_diag = (xlabel = L"\nu",
-                    xtickalign = 1, xticksmirrored = true,
-                    ytickalign = 1, yticksmirrored = true,
-                    xticks = MultiplesTicks(4, π, "π"),
-                    # reserve a fixed width for the y tick labels so the two panels
-                    # stay aligned and do not jitter when the slider rescales them
-                    yticklabelspace = 55.0,
-                    # fixed height, so the row does not take an equal share of the
-                    # figure from the (DataAspect) heatmap rows above
-                    height = 170,
-                    limits = (ν_lims, nothing))
-
-        # placed in the axis columns (1, 3); the even columns belong to the colorbars
-        ax_diag_t_p = Axis(fig[3, 1]; title = L"F_t^=(\nu, \nu)", ylabel = L"F", kwargs_ax_diag...)
-        ax_diag_t_x = Axis(fig[3, 3]; title = L"F_t^\times(\nu, \nu)", kwargs_ax_diag...)
-
-        # both cuts run over the same fermionic mesh, so share the x-axis. The y-axes
-        # are left independent since the two parametrizations differ in magnitude.
-        linkxaxes!(ax_diag_t_p, ax_diag_t_x)
-
-        # slices are stored as [ν, ν'], so the cut is the main diagonal
-        diagonal(A) = lift(ω -> [A[ω, i, i] for i in eachindex(ν_values)], sl.value)
-
-        for (ax, re, im) in zip((ax_diag_t_p, ax_diag_t_x),
-                                (Ft_p_data_real, Ft_x_data_real),
-                                (Ft_p_data_imag, Ft_x_data_imag))
-            scatterlines!(ax, ν_values, diagonal(re); markersize = 6, label = L"\mathrm{Re}")
-            scatterlines!(ax, ν_values, diagonal(im); markersize = 6, linestyle = :dash, label = L"\mathrm{Im}")
-            # the y-range of the cut changes with ω, so rescale on every update.
-            # reset_limits! (unlike autolimits!) keeps the fixed ν window.
-            on(sl.value) do _
-                reset_limits!(ax)
-            end
-        end
-
-        # one legend for both cuts; they share the same two series
-        axislegend(ax_diag_t_p; position = :rt, framevisible = false)
-
+        sl    = frequency_slider!(fig, fig[4, :], Ω_values, "Ω")
+        slice = lift(iΩ -> (; (f => getproperty(core, f)[iΩ, :, :] for f in (:Fp_p, :Fp_x, :Ft_p, :Ft_x))...),
+                     sl.value)
+        vertex_heatmaps!(fig, slice, ν_values, sl; symbol = vertex_symbols(data_triqs).F, core = true)
         fig
     end
+    return show_figure(fig; data_inspector)
+end
 
-    if data_inspector
-        DataInspector(fig)
+# -----------------------------------------------------------------------
+# Full vertex — core plus the K1 and K2 asymptotics of all channels
+# -----------------------------------------------------------------------
+# The full vertex in the parametrization of channel Ch is
+#
+#   F(Ω, ν, ν') = F0(Ω, ν, ν') + ∑_r [K1_r + K2_r + K2'_r + K3_r],   r ∈ {a, p, t},
+#
+# each Φ_r = K1_r + K2_r + K2'_r + K3_r being read at the frequencies converted to its own
+# parametrization. F0 is the bare interaction (+U for parallel, -U for crossed spins),
+# plus the core for the TRIQS files, which park it there (see the note above `core_vertex`).
+#
+# At fixed Ω the asymptotics of the channel Ch itself are a constant offset (K1) and
+# stripes ν = const and ν' = const (K2, K2'); those of the two other channels run along
+# the diagonal and the anti-diagonal of the (ν, ν') plane, since their transfer frequency
+# is ν' - ν or Ω + ν + ν'. Unlike the core, none of this is confined to the K3 box.
+
+# Returns `F(Ω, ν, ν', sym, Ch, Sp)`, the full vertex at one frequency point. `sym` names
+# the matching field of a core (:Fp_p, :Fp_x, :Ft_p, :Ft_x) and is only read for a
+# difference data set: its core comes ready-made, and adding it to the asymptotics is
+# exact, while reading the crossed components back off its F0 is not (see the note
+# above `difference_vertex`). The core is zero outside its box, as the MeshFunction
+# lookup returns zero out of bounds.
+function full_vertex_evaluator(data)
+    Γ = data.Γ
+
+    if haskey(data, :core)
+        core = data.core
+        wrap(s) = MeshFunction((core.mΩ, core.mν, core.mν), getproperty(core, s))
+        cores   = (; Fp_p = wrap(:Fp_p), Fp_x = wrap(:Fp_x), Ft_p = wrap(:Ft_p), Ft_x = wrap(:Ft_x))
+        return (Ω, ν, νp, sym, Ch, Sp) -> getproperty(cores, sym)(Ω, ν, νp) + Γ(Ω, ν, νp, Ch, Sp; F0 = false)
     end
 
-    display(GLMakie.Screen(), fig)
+    return (Ω, ν, νp, sym, Ch, Sp) -> Γ(Ω, ν, νp, Ch, Sp)
+end
 
-    return fig
+# The box on which the core is stored, chosen as in `core_vertex`: the F0 box for TRIQS
+# data, the K3 box for a solver run. For a solver run the K3 of the other two channels
+# live on their own parametrizations, so in the (ν, ν') plane of Ch the box only bounds
+# the K3 of Ch itself.
+function core_box(data)
+    haskey(data, :core) && return data.core.mΩ, data.core.mν
+
+    Γ   = data.Γ
+    ref = fdDGAsolver.numK3(Γ.F0)[1] >= fdDGAsolver.numK3(Γ.γp)[1] ? Γ.F0.Fp_p : Γ.γp.K3
+    return meshes(ref, Val(1)), meshes(ref, Val(2))
+end
+
+# The full vertex at the Ω picked by the slider, on a box larger than the core so
+# the asymptotics around it are visible. By default this is the K2 box of the p
+# channel (147x100 for the TRIQS files); `nΩ` and `nν` replace it by a box with that
+# many positive bosonic / fermionic Matsubara frequencies. The box grows as nν², so a
+# slice is evaluated only when the slider reaches it, and cached.
+#
+# `subtract_bare = true` removes the bare interaction ±U. The core box is drawn as a
+# dashed square while Ω lies inside it.
+function plot_full_vertex(data_triqs; nΩ::Union{Nothing, Int} = nothing, nν::Union{Nothing, Int} = nothing,
+                          subtract_bare::Bool = false, data_inspector::Bool = false)
+    Γ = data_triqs.Γ
+    F = full_vertex_evaluator(data_triqs)
+    T = MatsubaraFunctions.temperature(meshes(data_triqs.G, Val(1)))
+
+    mΩ = isnothing(nΩ) ? meshes(Γ.γp.K2, Val(1)) : MatsubaraMesh(T, nΩ, Boson)
+    mν = isnothing(nν) ? meshes(Γ.γp.K2, Val(2)) : MatsubaraMesh(T, nν, Fermion)
+    Ωs = [value(p) for p in mΩ]
+    νs = [value(p) for p in mν]
+    bare(Ch, Sp) = subtract_bare ? fdDGAsolver.bare_vertex(Γ.F0, Ch, Sp) : 0
+
+    # One Ω slice of the four components, each as (core field, channel, spin).
+    cache = Dict{Int, Any}()
+    slice(iΩ) = get!(cache, iΩ) do
+        ev(sym, Ch, Sp) = [F(Ωs[iΩ], ν, νp, sym, Ch, Sp) - bare(Ch, Sp) for ν in νs, νp in νs]
+        (; Fp_p = ev(:Fp_p, pCh, pSp), Fp_x = ev(:Fp_x, pCh, xSp),
+           Ft_p = ev(:Ft_p, tCh, pSp), Ft_x = ev(:Ft_x, tCh, xSp))
+    end
+
+    Ω_values = [plain_value(Ω) for Ω in mΩ]
+    ν_values = [plain_value(ν) for ν in mν]
+
+    # Outline of the core box, at the cell edges.
+    mΩ_core, mν_core = core_box(data_triqs)
+    Ω_core = maximum(abs(plain_value(Ω)) for Ω in mΩ_core)
+    ν_core = maximum(abs(plain_value(ν)) for ν in mν_core) + (ν_values[2] - ν_values[1]) / 2
+    box_x  = [-ν_core, ν_core, ν_core, -ν_core, -ν_core]
+    box_y  = [-ν_core, -ν_core, ν_core, ν_core, -ν_core]
+
+    fig = with_theme(theme_latexfonts()) do
+        fig = Figure(size = (1000, 1050), fontsize = 18)
+        Label(fig[0, 1:4], title_label(data_triqs), fontsize = 22, tellwidth = false)
+        sl      = frequency_slider!(fig, fig[4, :], Ω_values, "Ω")
+        current = lift(slice, sl.value)
+        @info maximum(abs, imag.(current[].Ft_p)) == 0 ?
+              "The full vertex is purely real at the initial Ω." : "The full vertex has an imaginary part at the initial Ω."
+
+        axes    = vertex_heatmaps!(fig, current, ν_values, sl; symbol = vertex_symbols(data_triqs).F, core = false)
+        in_core = lift(iΩ -> abs(Ω_values[iΩ]) <= Ω_core + 1e-10, sl.value)
+        for ax in axes
+            lines!(ax, box_x, box_y; color = :white, linestyle = :dash, linewidth = 1, visible = in_core)
+        end
+        fig
+    end
+    return show_figure(fig; data_inspector)
 end
 
 # TRIQS only supplies the vertex in the t-channel parametrization.
@@ -668,4 +581,3 @@ end
 #   |ω_p - ν - ν'| ≤ ω_max
 
 # K2 classes have peak at ω = 0.
-

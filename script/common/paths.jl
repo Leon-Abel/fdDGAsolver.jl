@@ -222,10 +222,67 @@ end
 _num(x) = x isa AbstractString ? parse(Float64, x) : Float64(x)
 
 # -----------------------------------------------------------------------------
+# detQMC benchmark (external, L = 16 lattice)
+# -----------------------------------------------------------------------------
+# One folder per U, `data/DQMC/U<U>/`, with U written to three decimals
+# (`U1.600`), so not spelled the way the DMFT file names spell it (`dmft_U1.6_…`).
+# Folders are therefore matched to a U by value, not by name. Each holds three
+# files sampled along the Γ-X-M-Γ path:
+#
+#   SlfEngkIwnPathGXMG_L16.txt  [path, kx, ky, ReΣ, err, ImΣ, err]  self-energy at iν = iπT
+#   DenDenkIwnPathGXMG_L16.txt  [path, kx, ky, χ_D, err]            density χ at iω = 0
+#   SpinZZkIwnPathGXMG_L16.txt  [path, kx, ky, χ_M, err]            spin χ at iω = 0
+#
+# and most also hold Double.Occupancy.txt [⟨n↑n↓⟩, err]. Every folder was run at
+# the one temperature `DQMC_T`.
+
+"Temperature all detQMC data sets were run at."
+const DQMC_T = 0.5
+
+"Folder that holds the per-U detQMC folders."
+dqmc_root() = joinpath(data_dir(), "DQMC")
+
+"Pattern that matches a detQMC folder name and picks out U as a string."
+const DQMC_DIR_RE = r"^U([0-9]*\.?[0-9]+)$"
+
+"""
+    scan_dqmc() -> Vector{NamedTuple}
+
+Every detQMC data set under `data/DQMC/`, as `(; U, dir)` with `U` a number and
+`dir` the full path of its folder, sorted by U.
+"""
+function scan_dqmc()
+    root = dqmc_root()
+    isdir(root) || return NamedTuple[]
+    runs = NamedTuple[]
+    for name in readdir(root)
+        m = match(DQMC_DIR_RE, name)
+        (m === nothing || !isdir(joinpath(root, name))) && continue
+        push!(runs, (; U = parse(Float64, m.captures[1]), dir = joinpath(root, name)))
+    end
+    return sort!(runs; by = r -> r.U)
+end
+
+"""
+    dqmc_dir(U) -> String or nothing
+
+Folder of the detQMC data set at interaction `U` (a number, or a string as
+spelled in a DMFT file name), or `nothing` if there is none.
+"""
+function dqmc_dir(U)
+    runs = scan_dqmc()
+    i    = findfirst(r -> isapprox(r.U, _num(U); atol = 1e-8), runs)
+    return i === nothing ? nothing : runs[i].dir
+end
+
+# -----------------------------------------------------------------------------
 # AIM susceptibility scan (calculate_susceptibilities.jl -> plot_susceptibilities.jl)
 # -----------------------------------------------------------------------------
 # A temperature scan of the Anderson impurity model (not a Hubbard run), so it
-# uses its own file names.
+# uses its own folder and file names.
+
+"Folder where the χ(T) scans are saved."
+chi_scan_dir() = joinpath(output_dir(), "susceptibilities")
 
 "Methods a χ(T) scan can use, as written in the file name."
 const CHI_SCAN_METHODS = (:sc, :fd, :HA)
@@ -242,4 +299,4 @@ function chi_scan_basename(method, nmax, T_lo, T_hi, nT)
     return "Chi_$(method)_$(nmax)_$(T_lo)_$(T_hi)_$(nT).h5"
 end
 
-chi_scan_path(a::Vararg{Any,5}) = joinpath(output_dir(), chi_scan_basename(a...))
+chi_scan_path(a::Vararg{Any,5}) = joinpath(chi_scan_dir(), chi_scan_basename(a...))

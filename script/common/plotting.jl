@@ -5,21 +5,23 @@
 using HDF5
 
 # -----------------------------------------------------------------------------
-# Curve selection
+# Zero crossings
 # -----------------------------------------------------------------------------
 
 """
-    selected(what, toggles...) -> Vector
+    zero_crossings(x, ys) -> Vector{Float64}
 
-Return the values whose switch is on, in the given order (the order the curves
-are drawn in). Errors if none is on.
-
-    selected("NL method", (NL1, 1), (NL2, 2), (NL3, 3))
+The x at which a column of `ys` changes sign, linearly interpolated between the
+two neighbouring points, column by column. Used for the U at which an
+eigenvalue of 1 − X f_D passes through zero, where the 2PI vertex diverges.
 """
-function selected(what, toggles...)
-    v = [x for (on, x) in toggles if on]
-    isempty(v) && error("Select at least one $what.")
-    return v
+function zero_crossings(x, ys)
+    out = Float64[]
+    for j in axes(ys, 2), i in 1:length(x)-1
+        y0, y1 = ys[i, j], ys[i+1, j]
+        sign(y0) != sign(y1) && push!(out, x[i] - y0 * (x[i+1] - x[i]) / (y1 - y0))
+    end
+    return out
 end
 
 # -----------------------------------------------------------------------------

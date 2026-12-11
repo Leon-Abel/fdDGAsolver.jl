@@ -40,47 +40,29 @@ group — the same layout run_hubbard_model.jl writes, so `load_convergence`
 @isdefined(ScriptCommon) || include(joinpath(@__DIR__, "..", "common", "ScriptCommon.jl"))
 using .ScriptCommon
 
-# -----------------------------------------------------------------------
-# Arguments
-# -----------------------------------------------------------------------
-# Parsed before the heavy imports below, so `--help` and a mistyped option come
-# back immediately instead of after MPI and fdDGAsolver have loaded.
 # ---------------------------------------------------------------------------
-# What executing this file in the REPL does. Edit these and execute it again.
-#
-# Running the file as a script overrides them from the command line - and these
-# are the defaults `--help` reports, so the two entry points cannot drift apart.
+# Options: the defaults when this file is executed in the REPL, overridden from
+# the command line when it is run as a script (`--help` lists them). Declared
+# before the heavy imports below, so `--help` and a mistyped option come back
+# immediately instead of after MPI and fdDGAsolver have loaded.
 # ---------------------------------------------------------------------------
-mem       = 8       # Anderson history depth (0 = damped Picard)
-delta     = 0.85    # Anderson mixing β handed to NLsolve
-nmax      = 10      # half-box size for the vertex grids
-nq        = 4       # linear k-grid size for the vertex mesh
-NL_method = 1       # vertex momentum structure: 1 (K2(k,q)≈K2(q) ...
-dmft      = "2.9"   # DMFT reference: a path relative to the repo root, or just ...
-tol       = 1.0e-8  # residual-norm convergence tolerance
-maxiter   = 200     # maximum parquet iterations
-
-# ---------------------------------------------------------------------------
-# CLI driver (skipped when this file is executed in the REPL or `include`d)
-# ---------------------------------------------------------------------------
-if abspath(PROGRAM_FILE) == @__FILE__
-    settings = cli_settings(
-        "Solve the 2D Hubbard model at a given Anderson acceleration depth (:fdPA, :anderson).")
-    add_anderson_args!(settings; mem, delta)
-    add_box_args!(settings; nmax, nq, NL_method)
-    add_dmft_arg!(settings; default = dmft)
-    add_convergence_args!(settings; tol, maxiter)
-
-    parsed = parse_args(ARGS, settings)
-
-    mem       = parsed["mem"]
-    delta     = parsed["delta"]
-    nmax      = parsed["nmax"]
-    nq        = parsed["nq"]
-    NL_method = parsed["NL_method"]
-    dmft      = parsed["dmft"]
-    tol       = parsed["tol"]
-    maxiter   = parsed["maxiter"]
+@options "Solve the 2D Hubbard model at a given Anderson acceleration depth (:fdPA, :anderson)." begin
+    "Anderson history depth (0 = damped Picard)"
+    mem       = 8, >=(0)
+    "Anderson mixing β handed to NLsolve"
+    delta     = 0.85, d -> 0 < d <= 1
+    "half-box size for the vertex grids"
+    nmax      = 10, >(0)
+    "linear k-grid size for the vertex mesh"
+    nq        = 4, >(0)
+    "vertex momentum structure: 1 (K2(k,q)≈K2(q), K3(k,k',q)≈K3(q)), 2 (K3(k,k',q)≈K3(q)), 3 (full momentum dependence)"
+    NL_method = 1, in(1:3)
+    "DMFT reference: a path relative to the repo root, U<U>_T<T> (shorthand for data/dmft_U<U>_T<T>.h5), or just the U if there is one input at that U"
+    dmft      = "2.9"
+    "residual-norm convergence tolerance"
+    tol       = 1.0e-8, >(0)
+    "maximum parquet iterations"
+    maxiter   = 200, >(0)
 end
 
 δ         = delta

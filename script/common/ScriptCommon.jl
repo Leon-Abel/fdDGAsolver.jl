@@ -34,11 +34,12 @@ export anderson_depth_dir, anderson_depth_basename, anderson_depth_path, anderso
 export postprocess_dir, postprocess_path
 export dmft_basename, dmft_file, DMFT_FILE_RE, parse_dmft_basename
 export scan_dmft, scan_dmft_U, dmft_T
-export figures_dir, CHI_SCAN_METHODS, chi_scan_basename, chi_scan_path
+export DQMC_T, dqmc_root, DQMC_DIR_RE, scan_dqmc, dqmc_dir
+export figures_dir, CHI_SCAN_METHODS, chi_scan_dir, chi_scan_basename, chi_scan_path
 
 # --- cli.jl ------------------------------------------------------------------
-export cli_settings, add_box_args!, add_run_args!, add_convergence_args!
-export add_anderson_args!, add_dmft_arg!, add_threads_arg!, add_flags!
+export @options, OPTION_ALIASES, cli_settings, add_box_args!, add_run_args!
+export add_threads_arg!, add_flags!
 export parse_ints, parse_floats, parse_symbols, parse_dmft_inputs, resolve_dmft
 export parse_U_ranges, in_U_ranges, U_ATOL, parse_nls, parse_strategies, parse_schemes
 export child_args, julia_cmd
@@ -52,7 +53,7 @@ export @mainprintf, format_duration, print_table, write_tsv
 export save_convergence!, write_convergence!, load_convergence, report_convergence
 
 # --- plotting.jl -------------------------------------------------------------
-export selected, k_index, q_label, q_tex, nu0_row, omega0_row
+export zero_crossings, k_index, q_label, q_tex, nu0_row, omega0_row
 export bare_chi_q, bare_chi_local, dmft_temperature, dmft_hopping, dmft_model_params
 export scan_available, windowed_U, cache_residual
 

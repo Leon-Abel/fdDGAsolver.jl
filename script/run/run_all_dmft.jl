@@ -53,60 +53,30 @@ Outputs land in `output/hubbard_model/`.
 using .ScriptCommon
 
 # ---------------------------------------------------------------------------
-# Arguments
+# Options: the defaults when this file is executed in the REPL, overridden from
+# the command line when it is run as a script (`--help` lists them).
 # ---------------------------------------------------------------------------
-# ---------------------------------------------------------------------------
-# What executing this file in the REPL does. Edit these and execute it again.
-#
-# Running the file as a script overrides them from the command line - and these
-# are the defaults `--help` reports, so the two entry points cannot drift apart.
-# ---------------------------------------------------------------------------
-nmax       = 10                  # half-box size for the vertex grids
-nq         = 4                   # linear k-grid size for the vertex mesh
-NL_method  = 1                   # vertex momentum structure: 1 (K2(k,q)≈K2(q) ...
-threads    = Threads.nthreads()  # threads per spawned run (default: this driver's own)
-strategies = "fdPA"              # comma-separated scPA | fdPA
-schemes    = "mfRG"              # comma-separated anderson | mfRG
-Us         = "2.2:2.7"           # comma-separated U values / `Umin:Umax` ranges (default ...
-Ts         = ""                  # comma-separated T values / `Tmin:Tmax` ranges (default ...
-dry_run    = false               # list the runs and exit without launching anything
-force      = false               # rerun (and overwrite) combinations already saved
-
-# ---------------------------------------------------------------------------
-# CLI driver (skipped when this file is executed in the REPL or `include`d)
-# ---------------------------------------------------------------------------
-if abspath(PROGRAM_FILE) == @__FILE__
-    settings = cli_settings("Run run_hubbard_model.jl across the DMFT inputs data/dmft_U<U>_T<T>.h5.")
-    add_box_args!(settings; nmax, nq, NL_method)
-    add_threads_arg!(settings; threads)
-    add_arg_table!(settings,
-        ["--strategies"], Dict(:help => "comma-separated scPA | fdPA",
-                               :arg_type => String, :default => strategies),
-        ["--schemes", "--iteration_schemes"],
-                          Dict(:help => "comma-separated anderson | mfRG",
-                               :arg_type => String, :default => schemes),
-        ["--Us"],         Dict(:help => "comma-separated U values / `Umin:Umax` ranges " *
-                                        "(default: every input on disk)",
-                               :arg_type => String, :default => Us),
-        ["--Ts"],         Dict(:help => "comma-separated T values / `Tmin:Tmax` ranges " *
-                                        "(default: every input on disk)",
-                               :arg_type => String, :default => Ts))
-    add_flags!(settings,
-        "dry-run" => "list the runs and exit without launching anything",
-        "force"   => "rerun combinations whose solver file already exists")
-
-    parsed = parse_args(ARGS, settings)
-
-    nmax       = parsed["nmax"]
-    nq         = parsed["nq"]
-    NL_method  = parsed["NL_method"]
-    threads    = parsed["threads"]
-    strategies = parsed["strategies"]
-    schemes    = parsed["schemes"]
-    Us         = parsed["Us"]
-    Ts         = parsed["Ts"]
-    dry_run    = parsed["dry_run"]
-    force      = parsed["force"]
+@options "Run run_hubbard_model.jl across the DMFT inputs data/dmft_U<U>_T<T>.h5." begin
+    "half-box size for the vertex grids"
+    nmax       = 10, >(0)
+    "linear k-grid size for the vertex mesh"
+    nq         = 4, >(0)
+    "vertex momentum structure: 1 (K2(k,q)≈K2(q), K3(k,k',q)≈K3(q)), 2 (K3(k,k',q)≈K3(q)), 3 (full momentum dependence)"
+    NL_method  = 1, in(1:3)
+    "threads for each started run (default: same as this batch script)"
+    threads    = Threads.nthreads(), >(0)
+    "comma-separated scPA | fdPA"
+    strategies = "fdPA"
+    "comma-separated anderson | mfRG"
+    schemes    = "mfRG"
+    "comma-separated U values / `Umin:Umax` ranges (empty: every input on disk)"
+    Us         = "2.2:2.7"
+    "comma-separated T values / `Tmin:Tmax` ranges (empty: every input on disk)"
+    Ts         = ""
+    "list the runs and exit without launching anything"
+    dry_run    = false
+    "rerun (and overwrite) combinations whose solver file already exists"
+    force      = false
 end
 
 nthreads   = threads

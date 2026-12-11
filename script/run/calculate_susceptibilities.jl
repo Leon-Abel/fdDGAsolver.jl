@@ -30,6 +30,39 @@ methods are on by default; name `--no-<method>` to leave one out.
   julia --project=script -t 8 script/run/calculate_susceptibilities.jl --no-HA --no-sc
 """
 
+@isdefined(ScriptCommon) || include(joinpath(@__DIR__, "..", "common", "ScriptCommon.jl"))
+using .ScriptCommon
+
+# ---------------------------------------------------------------------------
+# Options: the defaults when this file is executed in the REPL, overridden from
+# the command line when it is run as a script (`--help` lists them). Declared
+# before the heavy imports below, so `--help` and a mistyped option come back
+# immediately instead of after MPI and fdDGAsolver have loaded. The three methods
+# are switches that default to on, so `--no-sc` etc. leave one out.
+# ---------------------------------------------------------------------------
+@options "Calculate χ_D(T) and χ_M(T) for the particle-hole-symmetric Anderson impurity model." begin
+    "half-box size for the vertex grids"
+    nmax = 48, >(0)
+    "lower temperature limit"
+    T_lo = 1.0
+    "upper temperature limit"
+    T_hi = 2.0
+    "number of temperature points"
+    nT   = 41, >(0)
+    "run the self-consistent parquet approximation (scPA)"
+    sc   = true
+    "run the finite-difference DΓA calculation"
+    fd   = true
+    "run the analytic Hubbard-atom calculation"
+    HA   = true
+end
+
+T_lo <= T_hi || error("T_lo must be <= T_hi, got $T_lo > $T_hi.")
+(sc || fd || HA) || error("Nothing to do: all three methods were skipped.")
+
+# -----------------------------------------------------------------------
+# Heavy imports
+# -----------------------------------------------------------------------
 using MPI
 MPI.Init()
 
@@ -37,67 +70,8 @@ using fdDGAsolver
 using MatsubaraFunctions
 using HDF5
 using Printf
-@isdefined(ScriptCommon) || include(joinpath(@__DIR__, "..", "common", "ScriptCommon.jl"))
-using .ScriptCommon
 
 include(joinpath(@__DIR__, "..", "analytic", "calculate_HA_analytic_vertex.jl"))
-
-# -----------------------------------------------------------------------
-# Command-line arguments
-# -----------------------------------------------------------------------
-# The three method toggles are opt-OUT flags, so the common case needs no
-# arguments at all.
-# ---------------------------------------------------------------------------
-# What executing this file in the REPL does. Edit these and execute it again.
-#
-# Running the file as a script overrides them from the command line - and these
-# are the defaults `--help` reports, so the two entry points cannot drift apart.
-# ---------------------------------------------------------------------------
-nmax  = 48     # half-box size for the vertex grids
-T_lo  = 1.0    # lower temperature limit
-T_hi  = 2.0    # upper temperature limit
-nT    = 41     # number of temperature points
-no_sc = false  # skip the self-consistent parquet approximation (scPA)
-no_fd = false  # skip the finite-difference DΓA calculation
-no_HA = false  # skip the analytic Hubbard-atom calculation
-
-# ---------------------------------------------------------------------------
-# CLI driver (skipped when this file is executed in the REPL or `include`d)
-# ---------------------------------------------------------------------------
-if abspath(PROGRAM_FILE) == @__FILE__
-    settings = cli_settings(
-        "Calculate χ_D(T) and χ_M(T) for the particle-hole-symmetric Anderson impurity model.")
-    add_arg_table!(settings,
-        ["--nmax"], Dict(:help => "half-box size for the vertex grids",
-                         :arg_type => Int, :default => nmax, :range_tester => >(0)),
-        ["--T_lo"], Dict(:help => "lower temperature limit",
-                         :arg_type => Float64, :default => T_lo),
-        ["--T_hi"], Dict(:help => "upper temperature limit",
-                         :arg_type => Float64, :default => T_hi),
-        ["--nT"],   Dict(:help => "number of temperature points",
-                         :arg_type => Int, :default => nT, :range_tester => >(0)))
-    add_flags!(settings,
-        "no-sc" => "skip the self-consistent parquet approximation (scPA)",
-        "no-fd" => "skip the finite-difference DΓA calculation",
-        "no-HA" => "skip the analytic Hubbard-atom calculation")
-
-    parsed = parse_args(ARGS, settings)
-
-    nmax  = parsed["nmax"]
-    T_lo  = parsed["T_lo"]
-    T_hi  = parsed["T_hi"]
-    nT    = parsed["nT"]
-    no_sc = parsed["no_sc"]
-    no_fd = parsed["no_fd"]
-    no_HA = parsed["no_HA"]
-end
-
-sc   = !no_sc
-fd   = !no_fd
-HA   = !no_HA
-
-T_lo <= T_hi || error("T_lo must be <= T_hi, got $T_lo > $T_hi.")
-(sc || fd || HA) || error("Nothing to do: all three methods were skipped.")
 
 # -----------------------------------------------------------------------
 # Physical parameters

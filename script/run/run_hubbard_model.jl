@@ -43,49 +43,29 @@ residual_norm, iterations, tol, maxiter). Reload the solver with
 @isdefined(ScriptCommon) || include(joinpath(@__DIR__, "..", "common", "ScriptCommon.jl"))
 using .ScriptCommon
 
-# -----------------------------------------------------------------------
-# Arguments
-# -----------------------------------------------------------------------
-# Parsed before the heavy imports below, so `--help` and a mistyped option come
-# back immediately instead of after MPI and fdDGAsolver have loaded.
-#
-# Help text and validation come from the shared spec (common/cli.jl); the
-# defaults are the REPL block below.
 # ---------------------------------------------------------------------------
-# What executing this file in the REPL does. Edit these and execute it again.
-#
-# Running the file as a script overrides them from the command line - and these
-# are the defaults `--help` reports, so the two entry points cannot drift apart.
+# Options: the defaults when this file is executed in the REPL, overridden from
+# the command line when it is run as a script (`--help` lists them). Declared
+# before the heavy imports below, so `--help` and a mistyped option come back
+# immediately instead of after MPI and fdDGAsolver have loaded.
 # ---------------------------------------------------------------------------
-nmax             = 10        # half-box size for the vertex grids
-nq               = 4         # linear k-grid size for the vertex mesh
-NL_method        = 1         # vertex momentum structure: 1 (K2(k,q)≈K2(q) ...
-strategy         = :fdPA     # reference vertex F0: scPA (bare, parquet approximation) or ...
-iteration_scheme = :anderson # how the fixed point is reached: anderson or mfRG
-dmft             = "2.04"    # DMFT reference: a path relative to the repo root, or just ...
-tol              = 1.0e-8    # residual-norm convergence tolerance
-maxiter          = 200       # maximum parquet iterations
-
-# ---------------------------------------------------------------------------
-# CLI driver (skipped when this file is executed in the REPL or `include`d)
-# ---------------------------------------------------------------------------
-if abspath(PROGRAM_FILE) == @__FILE__
-    settings = cli_settings("Solve the 2D Hubbard model with the finite-difference parquet solver.")
-    add_box_args!(settings; nmax, nq, NL_method)
-    add_run_args!(settings; strategy, iteration_scheme)
-    add_dmft_arg!(settings; default = dmft)
-    add_convergence_args!(settings; tol, maxiter)
-
-    parsed = parse_args(ARGS, settings)
-
-    nmax             = parsed["nmax"]
-    nq               = parsed["nq"]
-    NL_method        = parsed["NL_method"]
-    strategy         = parsed["strategy"]
-    iteration_scheme = parsed["iteration_scheme"]
-    dmft             = parsed["dmft"]
-    tol              = parsed["tol"]
-    maxiter          = parsed["maxiter"]
+@options "Solve the 2D Hubbard model with the finite-difference parquet solver." begin
+    "half-box size for the vertex grids"
+    nmax             = 14, >(0)
+    "linear k-grid size for the vertex mesh"
+    nq               = 8, >(0)
+    "vertex momentum structure: 1 (K2(k,q)≈K2(q), K3(k,k',q)≈K3(q)), 2 (K3(k,k',q)≈K3(q)), 3 (full momentum dependence)"
+    NL_method        = 1, in(1:3)
+    "reference vertex F0: scPA (bare, parquet approximation) or fdPA (DMFT vertex)"
+    strategy         = :fdPA, in(STRATEGIES)
+    "how the fixed point is reached: anderson or preconditioning (mfRG)"
+    iteration_scheme = :mfRG, in(ITERATION_SCHEMES)
+    "DMFT reference: a path relative to the repo root, U<U>_T<T> (shorthand for data/dmft_U<U>_T<T>.h5), or just the U if there is one input at that U"
+    dmft             = "3.0"
+    "residual-norm convergence tolerance"
+    tol              = 1.0e-8, >(0)
+    "maximum parquet iterations"
+    maxiter          = 200, >(0)
 end
 
 

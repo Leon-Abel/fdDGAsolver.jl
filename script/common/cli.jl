@@ -1,10 +1,11 @@
 # =============================================================================
 # Command-line arguments shared by all scripts.
 #
-# This file defines each option (name, help text, type, allowed values).
-# Default values are NOT set here: each script sets its own defaults at the top
-# and passes them in, e.g. `add_box_args!(settings; nmax, nq, NL_method)`.
-# That way the script and its command line always use the same defaults.
+# Most scripts declare their options with `@options`, which takes the defaults,
+# help texts and checks from one block at the top of the script. The few that
+# still build an `ArgParseSettings` by hand use the argument groups further down,
+# to which the script passes its own defaults, e.g.
+# `add_box_args!(settings; nmax, nq, NL_method)`.
 #
 # All arguments are named, so their order does not matter.
 # =============================================================================
@@ -30,6 +31,125 @@ function cli_settings(description; kwargs...)
         add_help        = true,     # add the `--help` option
         exit_after_help = true,     # stop the script after printing `--help`
         kwargs...)                  # any other ArgParseSettings options
+end
+
+# -----------------------------------------------------------------------------
+# Options declared once, for the REPL and the command line alike
+# -----------------------------------------------------------------------------
+
+"""
+    @options description begin
+        "help text"
+        name = default
+        "help text"
+        name = default, check
+        ...
+    end
+
+Declare a script's options in one place. Each `name = default` becomes a global
+variable, and `options()` returns all of them, with their current values, as a
+NamedTuple.
+
+When the file is run as a script, the command line overrides the defaults. This
+does not happen when the file is `include`d or executed in the REPL.
+
+- An option `--name=value` takes the type of its default.
+- A Bool is a switch: `--name` sets it and `--no-name` clears it, so a default of
+  `true` can be turned off.
+- `check` is optional. A value for which `check(value)` is false is rejected.
+- Underscores in a name are typed as dashes.
+- `--help` lists every option with its help text and default.
+- A few options also answer to a short alias, listed in `OPTION_ALIASES`.
+
+So the defaults in the block are the defaults on both routes, and editing the
+block and executing the file again is how to change a figure in the REPL:
+
+    @options "Plot Σ versus U." begin
+        "temperature, as spelled in the file names"
+        T    = "0.5"
+        "half-box size for the vertex grids"
+        nmax = 10, >(0)
+        "plot X − X_DMFT instead of X"
+        tilde = false
+    end
+"""
+macro options(description, block)
+    Meta.isexpr(block, :block) || error("@options: expected a `begin … end` block")
+    entries = []                      # (name, default, help, check) per option
+    help    = ""
+    for ex in block.args
+        ex isa LineNumberNode && continue
+        # A string right above `name = default` parses as its docstring:
+        # `Core.@doc help (name = default)`.
+        if Meta.isexpr(ex, :macrocall) && ex.args[1] == GlobalRef(Core, Symbol("@doc"))
+            help, ex = ex.args[end-1], ex.args[end]
+        elseif ex isa AbstractString || Meta.isexpr(ex, :string)
+            help = ex
+            continue
+        end
+        Meta.isexpr(ex, :(=)) && ex.args[1] isa Symbol ||
+            error("@options: expected `name = default`, got `$ex`")
+        name, rhs = ex.args
+        # `name = default, check` parses as `name = (default, check)`.
+        default, check = Meta.isexpr(rhs, :tuple) && length(rhs.args) == 2 ?
+                         (rhs.args[1], rhs.args[2]) : (rhs, nothing)
+        push!(entries, (name, default, help, check))
+        help = ""
+    end
+    names = [e[1] for e in entries]
+    file  = String(__source__.file)
+
+    assign_defaults = [:($(esc(n)) = $(esc(d))) for (n, d, _, _) in entries]
+    spec = Expr(:vect, [:(($(QuoteNode(n)), $(esc(n)), $(esc(h)), $(esc(c))))
+                        for (n, _, h, c) in entries]...)
+    assign_parsed = [:($(esc(n)) = parsed[$(String(n))]) for n in names]
+    define_options = esc(:(options() = (; $(names...))))
+
+    return quote
+        $(assign_defaults...)
+        if abspath(PROGRAM_FILE) == $file
+            parsed = $parse_options($(esc(description)), ARGS, $spec)
+            $(assign_parsed...)
+        end
+        $define_options
+        nothing
+    end
+end
+
+"""
+Short aliases, the same in every script that has the option: `--NL` for
+`--NL-method`, `--scheme` for `--iteration-scheme`, and `--iteration-schemes` for
+`--schemes`.
+"""
+const OPTION_ALIASES = Dict(:NL_method        => ["--NL"],
+                            :iteration_scheme => ["--scheme"],
+                            :schemes          => ["--iteration_schemes"])
+
+"""
+    parse_options(description, args, spec) -> Dict
+
+Command-line parser behind [`@options`](@ref). `spec` holds one
+`(name, default, help, check)` per option.
+"""
+function parse_options(description, args, spec)
+    s = cli_settings(description)
+    for (name, default, help, check) in spec
+        flag = "--$name"                             # autofix_names types `_` as `-`
+        if default isa Bool
+            mark(on) = on == default ? " (default)" : ""
+            add_arg_table!(s,
+                [flag],        Dict(:help => help * mark(true), :action => :store_const,
+                                    :constant => true,  :default => default, :dest_name => "$name"),
+                ["--no-$name"], Dict(:help => "the opposite of $(replace(flag, '_' => '-'))" * mark(false),
+                                    :action => :store_const,
+                                    :constant => false, :default => default, :dest_name => "$name"))
+        else
+            opts = Dict{Symbol, Any}(:help => help, :arg_type => typeof(default), :default => default)
+            check === nothing || (opts[:range_tester] = check)
+            add_arg_table!(s, [flag; get(OPTION_ALIASES, name, String[])], opts)
+        end
+    end
+    return parse_args(args, s)
 end
 
 # -----------------------------------------------------------------------------
@@ -83,59 +203,6 @@ function add_run_args!(s; strategy, iteration_scheme)
                              :arg_type => Symbol,
                              :default => iteration_scheme,
                              :range_tester => in(ITERATION_SCHEMES)))  # must be a known scheme
-    return s
-end
-
-"""
-    add_convergence_args!(s; tol, maxiter)
-
-Solver stopping criteria: tolerance and maximum number of iterations.
-"""
-function add_convergence_args!(s; tol, maxiter)
-    add_arg_table!(s,
-        ["--tol"],     Dict(:help => "residual-norm convergence tolerance",
-                            :arg_type => Float64, 
-                            :default => tol,
-                            :range_tester => >(0)),         # must be positive
-        ["--maxiter"], Dict(:help => "maximum parquet iterations",
-                            :arg_type => Int, 
-                            :default => maxiter,
-                            :range_tester => >(0)))         # must be positive
-    return s
-end
-
-"""
-    add_anderson_args!(s; mem, delta)
-
-Anderson acceleration settings: history depth `--mem` and mixing `--delta`.
-"""
-function add_anderson_args!(s; mem, delta)
-    add_arg_table!(s,
-        ["--mem"], Dict(:help => "Anderson history depth (0 = damped Picard)",
-                        :arg_type => Int,
-                        :default => mem,
-                        :range_tester => >=(0)),            # 0 or more
-        ["--delta"], Dict(:help => "Anderson mixing β handed to NLsolve",
-                          :arg_type => Float64, 
-                          :default => delta,
-                          :range_tester => d -> 0 < d <= 1))  # between 0 (excluded) and 1
-    return s
-end
-
-"""
-    add_dmft_arg!(s; default)
-
-The DMFT input file: a path relative to the repo root, `U<U>_T<T>` as shorthand
-for `data/dmft_U<U>_T<T>.h5`, or just a U value when there is one input at that U
-(see `parse_dmft_inputs`).
-"""
-function add_dmft_arg!(s; default)
-    add_arg_table!(s,
-        ["--dmft"], Dict(:help    => "DMFT reference: a path relative to the repo root, " *
-                                     "U<U>_T<T> (shorthand for data/dmft_U<U>_T<T>.h5), " *
-                                     "or just the U if there is one input at that U",
-                         :arg_type => String, 
-                         :default => default))  # no check here; see `resolve_dmft`
     return s
 end
 
