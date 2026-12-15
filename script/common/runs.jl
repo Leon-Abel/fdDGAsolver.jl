@@ -112,7 +112,7 @@ end
 # -----------------------------------------------------------------------------
 
 """
-    solve_run!(S; strategy, iteration_scheme, maxiter, tol, update_Σ, verbose, kwargs...)
+    solve_run!(S; strategy, iteration_scheme, maxiter, tol, update_Σ, verbose, mem, krylov_mem, kwargs...)
 
 Solve `S` with the chosen `iteration_scheme`: `:anderson` (Anderson acceleration)
 or `:mfRG` (mfRG-preconditioned). Returns `(; res, history)` either way.
@@ -120,15 +120,32 @@ or `:mfRG` (mfRG-preconditioned). Returns `(; res, history)` either way.
 `update_Σ = true` is passed to both, so both schemes solve the same equations
 (their own defaults differ).
 
-Extra keywords such as `mem` and `δ` are passed on; they only matter for `:anderson`.
+Memory settings, `nothing` meaning the solver's own default. They are the main
+memory cost: each history or Krylov vector is one copy of the unknowns.
+- `mem`: Anderson history depth, for both schemes. Passed as `mem` to `solve!`
+  (default 8) and as `memory` to the mfRG solver (default 50).
+- `krylov_mem`: memory of the dqgmres preconditioner solve, `:mfRG` only
+  (`krylov_memory`, default 200). Ignored with a warning for `:anderson`.
+
+Other keywords are passed on unchanged; `δ` (Anderson mixing) only exists for
+`:anderson`.
 """
 function solve_run!(S; strategy, iteration_scheme, maxiter, tol,
-                    update_Σ = true, verbose = mpi_ismain(), kwargs...)
+                    update_Σ = true, verbose = mpi_ismain(),
+                    mem = nothing, krylov_mem = nothing, kwargs...)
     check_run(strategy, iteration_scheme)
+    # The two solvers name the same settings differently; set only what was given.
+    if iteration_scheme === :mfRG
+        depth  = mem        === nothing ? (;) : (; memory = mem)
+        krylov = krylov_mem === nothing ? (;) : (; krylov_memory = krylov_mem)
+        return fdDGAsolver.solve_using_mfRG_without_mixing!(S; strategy, maxiter, tol,
+                   update_Σ, verbose, depth..., krylov..., kwargs...)
+    end
+    krylov_mem === nothing ||
+        @warn "krylov_mem only applies to iteration_scheme = :mfRG; ignored for :anderson."
+    depth = mem === nothing ? (;) : (; mem)
     # Written as `fdDGAsolver.solve!` because another package also defines `solve!`.
-    solve_fn = iteration_scheme === :mfRG ? fdDGAsolver.solve_using_mfRG_without_mixing! :
-                                            fdDGAsolver.solve!
-    return solve_fn(S; strategy, maxiter, tol, update_Σ, verbose, kwargs...)
+    return fdDGAsolver.solve!(S; strategy, maxiter, tol, update_Σ, verbose, depth..., kwargs...)
 end
 
 # -----------------------------------------------------------------------------
