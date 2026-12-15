@@ -13,7 +13,8 @@
 #      reference (F → f, Π → π)                                 (Eq. (S74c))
 #   3. update x ← x + Ξ̃                                        (Eq. (S74d))
 # Step 2 has the form of a multiloop fRG (mfRG) equation, hence the names. It
-# is solved with a Krylov method (dqgmres, a GMRES variant), and Anderson
+# is solved with a Krylov method (dqgmres, a GMRES variant) over the reals,
+# because 1 - L is not complex-linear (RealFormMap below), and Anderson
 # acceleration (NLsolve) runs on top of the update. The residual after i steps
 # is of order Π̃^(i+1) instead of Π^(i+1) (Eqs. (S75)-(S86)).
 #
@@ -156,6 +157,67 @@ function LinearMaps._unsafe_mul!(y, A::mfRGLinearMap, x::AbstractVector)
 end
 
 # -----------------------------------------------------------------------------
+# The linear map over the reals
+# -----------------------------------------------------------------------------
+# 1 - L is linear over the reals but not over the complex numbers: the symmetry
+# groups that fill the vertex from its irreducible entries apply complex
+# conjugation, so (1 - L)(i Ξ̃) ≠ i (1 - L)(Ξ̃). A complex Krylov solver assumes
+# complex linearity. On this map it can report convergence while returning a
+# Ξ̃ that does not solve Eq. (S74c), and whether it does depends on the Krylov.jl
+# version: 0.10.12 changed the Arnoldi inner product from ⟨w, vᵢ⟩ to ⟨vᵢ, w⟩,
+# after which the solves failed and the outer iteration stalled (U = 2.876,
+# T = 0.5). Writing Ξ̃ = Re Ξ̃ + i Im Ξ̃ as the real vector [Re Ξ̃; Im Ξ̃] makes the
+# map linear, and the solve is then exact for any Krylov.jl version.
+
+"""
+    RealFormMap(A) -> RealFormMap
+
+The complex map `A` (size n × n), linear over the reals, as a real map of size
+2n × 2n: it acts on `[Re z; Im z]` as `[Re A z; Im A z]`. Use [`real_form`](@ref)
+and [`complex_form`](@ref) to convert vectors.
+"""
+struct RealFormMap{T <: Real, MT} <: LinearMaps.LinearMap{T}
+    A :: MT
+    z :: Vector{Complex{T}}    # buffer for the complex input
+    w :: Vector{Complex{T}}    # buffer for the complex output
+    function RealFormMap(A :: MT) where {MT <: LinearMaps.LinearMap{Complex{T}}} where {T}
+        n = size(A, 1)
+        new{T, MT}(A, Vector{Complex{T}}(undef, n), Vector{Complex{T}}(undef, n))
+    end
+end
+
+Base.size(B::RealFormMap) = 2 .* size(B.A)
+
+# Apply the map: y = [Re A z; Im A z] with z = v[1:n] + i v[n+1:2n].
+function LinearMaps._unsafe_mul!(y, B::RealFormMap, v::AbstractVector)
+    n = size(B.A, 1)
+    @views B.z .= complex.(v[1:n], v[n+1:end])
+    mul!(B.w, B.A, B.z)
+    @views y[1:n] .= real.(B.w)
+    @views y[n+1:end] .= imag.(B.w)
+    return y
+end
+
+"""
+    real_form(z) -> Vector
+
+The complex vector `z` as the real vector `[Re z; Im z]`, the layout
+[`RealFormMap`](@ref) acts on.
+"""
+real_form(z :: AbstractVector{<:Complex}) = vcat(real.(z), imag.(z))
+
+"""
+    complex_form(v) -> Vector
+
+Inverse of [`real_form`](@ref): the real vector `[a; b]` as the complex vector
+`a + i b`.
+"""
+function complex_form(v :: AbstractVector{<:Real})
+    n = length(v) ÷ 2
+    return @views complex.(v[1:n], v[n+1:end])
+end
+
+# -----------------------------------------------------------------------------
 # Preconditioned fixed-point step
 # -----------------------------------------------------------------------------
 
@@ -171,10 +233,13 @@ for use with Anderson acceleration:
 2. Impose the symmetries and do one sweep (`iterate_solver!`).
 3. Vertex residual `Ψ̃ = G(x) - x` (Eq. (S74a)). With `use_preconditioner`, solve
    `(1 - L) Ξ̃ = Ψ̃` with the Krylov method dqgmres (Eq. (S74c)) and return
-   `R = Ξ̃`; otherwise `R = Ψ̃`.
+   `R = Ξ̃`; otherwise `R = Ψ̃`. The solve runs over the reals
+   ([`RealFormMap`](@ref)), because `1 - L` is not complex-linear.
 4. The Σ part of the residual, if present, is not preconditioned.
 
-`krylov_solver` is a reusable dqgmres workspace. `callback_after_iterate(S)`
+`krylov_solver` is a reusable dqgmres workspace for the real form (real vectors
+of length `2 length(S.F)`), as built by
+[`solve_using_mfRG_without_mixing!`](@ref). `callback_after_iterate(S)`
 is called after the sweep, and the solver is logged to `filename_log` if given.
 """
 function fixed_point_preconditioned!(
@@ -226,20 +291,23 @@ function fixed_point_preconditioned!(
     # calculate residue of the vertex: Ψ̃ = G(x) - x (Eq. (S74a))
     R_F = flatten(S.F) .- x[1:length(S.F)]
 
-    # Precondition output: solve (1 - L) Ξ̃ = Ψ̃ (Eq. (S74c))
+    # Precondition output: solve (1 - L) Ξ̃ = Ψ̃ (Eq. (S74c)), over the reals
     if use_preconditioner
+        A = RealFormMap(mfRGLinearMap(S, strategy))
+        b = real_form(R_F)
         if krylov_solver === nothing
-            xsol, stats = Krylov.dqgmres(mfRGLinearMap(S, strategy), R_F;
+            xsol_real, stats = Krylov.dqgmres(A, b;
                 atol = 1e-6, rtol = 1e-6, itmax = krylov_maxiter,
                 memory = 100, verbose = 0, history = true);
         else
             # In-place solver
-            res = Krylov.dqgmres!(krylov_solver, mfRGLinearMap(S, strategy), R_F;
+            res = Krylov.dqgmres!(krylov_solver, A, b;
                 atol = 1e-6, rtol = 1e-6, itmax = krylov_maxiter,
                 verbose = 0, history = true);
-            xsol = res.x
+            xsol_real = res.x
             stats = res.stats
         end
+        xsol = complex_form(xsol_real)
 
         if !stats.solved
             @warn "Krylov solver did not converge after $(stats.niter) iterations, residual $(stats.residuals[end])."
@@ -927,8 +995,9 @@ function solve_using_mfRG_without_mixing!(
         # OLD broken (older Krylov interface)
         # krylov_solver = Krylov.DqgmresSolver(mfRGLinearMap(S, strategy), flatten(S.F), krylov_memory)
 
-        # NEW
-        krylov_solver = Krylov.DqgmresWorkspace(mfRGLinearMap(S, strategy), flatten(S.F); memory = krylov_memory)
+        # dqgmres workspace for the real form of 1 - L (see RealFormMap)
+        krylov_solver = Krylov.DqgmresWorkspace(RealFormMap(mfRGLinearMap(S, strategy)),
+                                                real_form(flatten(S.F)); memory = krylov_memory)
 
         res = nlsolve((R, x) -> fixed_point_preconditioned!(R, x, S, krylov_solver; update_Σ, strategy, occ_target, hubbard_params, filename_log, use_preconditioner, compute_Hartree, krylov_maxiter, callback_after_iterate), x0,
             method = :anderson,
