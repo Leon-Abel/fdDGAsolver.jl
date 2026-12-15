@@ -17,16 +17,13 @@
 # NL3 uses the same kernels, because its bubbles and SDE buffers have the
 # same shape.
 #
-# NOTE (open question (a), docs/physics_and_notation.md): for a full vertex
-# the kernels below take F(…; only γr) - F.F0(…; only γr). The lattice
-# evaluator adds F.F0 in full (it does not pass these switches on), while a
-# local Vertex applies them. So one level contributes its own Φ_r plus the
-# other two channels of F.F0. With f = NL2_Vertex(Γ_dmft) (zero channels
-# around the local DMFT vertex, as in the scripts) the DMFT reducible vertex
-# enters SDE[f] about three times, and Σ = σ + SDE[F](G) - SDE[f](g) cancels
-# the excess only where G = g. The own-channel form in the commented-out
-# lines (as in NL) avoids this for plain vertices. MBE vertices apply the
-# switches at every level and are not affected.
+# Each level contributes only its own channels: the kernels evaluate F with
+# F0 = false and one channel switched on. Lower levels are added by the
+# recursion in SDE!. Do not write this as F(…; only Φ_r) - F.F0(…; only Φ_r):
+# the lattice evaluators add F.F0 in full (they do not pass the channel
+# switches on), so that difference also picks up the other two channels of
+# F.F0, and the reference vertex is counted several times (upstream 3a57049,
+# fixed after a report by Myungseok Nam).
 #
 # Symbols as in SDE.jl: Φ_r reducible vertex of channel r (fields `γa`, `γp`,
 # `γt`), Σ_H = U(n - 1/2) Hartree term, Σ_U² second-order term (Eq. (S46)).
@@ -42,8 +39,8 @@
 
 NL2 version of the p-channel SDE kernel,
 `Lpp(Ω, ν; q, k) = U · 1/β 1/N_k ∑_{ν̃,k̃} Π_p(Ω, ν̃; q, k̃) Φ_p(Ω, Ω - ν̃, ν; q, q - k̃, k)`,
-with `Φ_p` taken as `F - F.F0` with only the p channel switched on (see the
-NOTE in the file header). For a `RefVertex` F it uses `F - U` instead.
+with `Φ_p` this level's own p channel (`F` with `F0 = false` and only `γp`, see
+the file header). For a `RefVertex` F it uses `F - U` instead.
 `subtract_asymptotic = true` is not implemented.
 """
 function SDE_channel_L_pp!(
@@ -69,12 +66,9 @@ function SDE_channel_L_pp!(
             ω = value(meshes(Πpp, Val(2))[i.I[1]])
             q = value(meshes(Πpp, Val(4))[i.I[2]])
 
-            # own-channel form, as in NL:
-            # val += bare_vertex(F) * Πslice[i] * F.γp(Ω, Ω - ω, ν, P, P - q, k)
-            # U Π_p Φ_p(Ω, Ω - ν̃, ν; q, q - k̃, k), with Φ_p = F - F.F0 (p channel only)
-            val += bare_vertex(F) * Πslice[i] * (
-                +    F(Ω, Ω - ω, ν, P, P - q, k, pCh, pSp; γp = true, γa = false, γt = false)
-                - F.F0(Ω, Ω - ω, ν, P, P - q, k, pCh, pSp; γp = true, γa = false, γt = false) )
+            # U Π_p Φ_p(Ω, Ω - ν̃, ν; q, q - k̃, k): this level's own p channel
+            val += bare_vertex(F) * Πslice[i] *
+                F(Ω, Ω - ω, ν, P, P - q, k, pCh, pSp; F0 = false, γp = true, γa = false, γt = false)
         end
 
         # 1/β 1/N_k ∑_{ν̃,k̃}
@@ -92,8 +86,8 @@ end
 
 NL2 version of the particle-hole SDE kernel,
 `Lph(Ω, ν; q, k) = U · 1/β 1/N_k ∑_{ν̃,k̃} Π_a(Ω, ν̃; q, k̃) [Φ_a + Φ_t](Ω, ν, ν̃; q, k, k̃)`,
-with each `Φ_r` taken as `F - F.F0` with only channel r switched on (see the
-NOTE in the file header). For a `RefVertex` F it uses `F - U` in the a and t
+with each `Φ_r` this level's own channel r (`F` with `F0 = false` and only that
+channel, see the file header). For a `RefVertex` F it uses `F - U` in the a and t
 channel forms. `subtract_asymptotic = true` is not implemented.
 """
 function SDE_channel_L_ph!(
@@ -119,14 +113,10 @@ function SDE_channel_L_ph!(
             ω = value(meshes(Πph, Val(2))[i.I[1]])
             q = value(meshes(Πph, Val(4))[i.I[2]])
 
-            # own-channel form, as in NL:
-            # val += bare_vertex(F) * Πslice[i] * (F.γt(Ω, ν, ω, P, k, q) + F.γa(Ω, ν, ω, P, k, q))
-            # U Π_a [Φ_a + Φ_t](Ω, ν, ν̃; q, k, k̃), each as F - F.F0 (one channel only)
+            # U Π_a [Φ_a + Φ_t](Ω, ν, ν̃; q, k, k̃): this level's own a and t channels
             val += bare_vertex(F) * Πslice[i] * (
-              +    F(Ω, ν, ω, P, k, q, aCh, pSp; γa = true, γp = false, γt = false)
-              +    F(Ω, ν, ω, P, k, q, tCh, pSp; γt = true, γp = false, γa = false)
-              - F.F0(Ω, ν, ω, P, k, q, aCh, pSp; γa = true, γp = false, γt = false)
-              - F.F0(Ω, ν, ω, P, k, q, tCh, pSp; γt = true, γp = false, γa = false) )
+                F(Ω, ν, ω, P, k, q, aCh, pSp; F0 = false, γa = true, γp = false, γt = false)
+              + F(Ω, ν, ω, P, k, q, tCh, pSp; F0 = false, γt = true, γp = false, γa = false) )
         end
 
         # 1/β 1/N_k ∑_{ν̃,k̃}
@@ -253,7 +243,7 @@ function SDE_compute!(
     include_Hartree = true,
     subtract_asymptotic = false,
     )     :: NL_MF_G{Q} where {Q}
-    # contribution of this level's channels Φ_a, Φ_p, Φ_t (see the NOTE above)
+    # contribution of this level's channels Φ_a, Φ_p, Φ_t
 
     SDE_channel_L_pp!(Lpp, Πpp, F, SGpp2; mode, subtract_asymptotic)
     SDE_channel_L_ph!(Lph, Πph, F, SGph2; mode, subtract_asymptotic)
