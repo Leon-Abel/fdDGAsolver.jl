@@ -29,8 +29,14 @@ the defaults are written down in exactly one place.
   --Us                 comma-separated U values / U ranges    (default all on disk)
   --Ts                 comma-separated T values / T ranges    (default all on disk)
   --force              rerun combinations whose solver file already exists
+  --tol                residual-norm convergence tolerance    (default: solver's)
+  --maxiter            maximum parquet iterations             (default: solver's)
   --mem                Anderson history depth, both schemes   (default: solver's)
   --krylov-mem         dqgmres memory, passed to mfRG runs only (default: solver's)
+
+`--tol` and `--maxiter` are not part of the solver file name, so a combination
+already saved under other values is still skipped: pair a raised `--maxiter` with
+`--force` to retry runs that stopped short of convergence.
 
 `--Us` and `--Ts` select which of the files on disk to run; a file is run when
 its U and its T are both selected. An entry is either a single value (`2.9`) or a
@@ -79,6 +85,10 @@ using .ScriptCommon
     dry_run    = false
     "rerun (and overwrite) combinations whose solver file already exists"
     force      = false
+    "residual-norm convergence tolerance for every run (-1: the solver's default)"
+    tol        = -1.0, t -> t == -1 || t > 0
+    "maximum parquet iterations for every run (-1: the solver's default)"
+    maxiter    = -1, m -> m == -1 || m > 0
     "Anderson history depth for every run (-1: the solver's default)"
     mem        = -1, m -> m >= -1
     "dqgmres memory for the mfRG runs (-1: the solver's default)"
@@ -139,6 +149,7 @@ println("Running run_hubbard_model.jl for $(length(inputs)) DMFT input(s), " *
         (force ? " (--force: existing solver files are overwritten)" : ""))
 println("  nmax = $nmax, nq = $nq, NL_method = $NL_method")
 println("  strategies = $(join(strategies, ", ")), iteration_schemes = $(join(schemes, ", "))")
+println("  tol = $(tol < 0 ? "default" : tol), maxiter = $(maxiter < 0 ? "default" : maxiter)")
 println("  mem = $(mem < 0 ? "default" : mem), krylov_mem = $(krylov_mem < 0 ? "default" : krylov_mem) (mfRG only)")
 println("  (U, T) = $(join(("($(r.U_str), $(r.T_str))" for r in inputs), ", "))")
 println("  threads per run = $nthreads\n")
@@ -165,10 +176,12 @@ for (i, (r, strategy, scheme)) in enumerate(runs)
     println("[$i/$(length(runs))] === $label ===")
 
     # `U<U>_T<T>` is the `--dmft` shorthand for data/dmft_U<U>_T<T>.h5.
-    # Unset (-1) memory options are left out so the child keeps its own default;
+    # Unset (-1) tol / maxiter / memory options are left out so the child keeps its own default;
     # krylov_mem goes to mfRG runs only, since run_hubbard_model.jl rejects it otherwise.
     args = child_args(; dmft = "U$(r.U_str)_T$(r.T_str)", nmax, nq, NL_method,
                         strategy, iteration_scheme = scheme,
+                        tol        = tol < 0 ? nothing : tol,
+                        maxiter    = maxiter < 0 ? nothing : maxiter,
                         mem        = mem < 0 ? nothing : mem,
                         krylov_mem = (scheme === :mfRG && krylov_mem >= 0) ? krylov_mem : nothing)
     t0 = time()
